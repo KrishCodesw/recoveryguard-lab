@@ -331,30 +331,78 @@ final class RecordVerifier {
             throw new IllegalArgumentException("Write the evidence bundle outside the run directory");
         }
 
+        ObjectNode bundle = createEvidenceBundle(
+                run.runId(),
+                clusterId,
+                ledgerHash,
+                events,
+                intentHashes,
+                confirmedAcks,
+                unknownOutcomes,
+                failedOutcomes,
+                observedById,
+                scanComplete);
+
+        Files.writeString(
+                absolutePath,
+                JsonSupport.MAPPER.writerWithDefaultPrettyPrinter().writeValueAsString(bundle)
+                        + System.lineSeparator(),
+                StandardCharsets.UTF_8,
+                StandardOpenOption.CREATE_NEW,
+                StandardOpenOption.WRITE);
+    }
+
+    static ObjectNode createEvidenceBundle(
+            String runId,
+            String clusterId,
+            String ledgerHash,
+            List<JsonNode> events,
+            Map<String, String> intentHashes,
+            Map<String, JsonNode> confirmedAcks,
+            Set<String> unknownOutcomes,
+            Set<String> failedOutcomes,
+            Map<String, List<ObservedRecord>> observedById,
+            boolean scanComplete) {
+
+        if (runId == null || runId.isBlank()
+                || clusterId == null || clusterId.isBlank()
+                || ledgerHash == null || !ledgerHash.matches("[0-9a-f]{64}")) {
+            throw new IllegalArgumentException("runId, clusterId, and ledgerHash are required");
+        }
+
         Map<String, Integer> outcomeCounts = new HashMap<>();
         for (JsonNode event : events) {
             String type = event.path("eventType").asText();
             if (type.equals("ACK_CONFIRMED")
                     || type.equals("OUTCOME_UNKNOWN")
                     || type.equals("SEND_ERROR")) {
-                outcomeCounts.merge(event.path("recordId").asText(), 1, Integer::sum);
+                String recordId = event.path("recordId").asText();
+                if (!recordId.isBlank()) {
+                    outcomeCounts.merge(recordId, 1, Integer::sum);
+                }
             }
         }
 
         ObjectNode bundle = JsonSupport.MAPPER.createObjectNode();
         bundle.put("schemaVersion", 1);
         bundle.put("clusterId", clusterId);
-        bundle.put("runId", run.runId());
+        bundle.put("runId", runId);
 
         ObjectNode producerSource = bundle.putObject("producerAcknowledgements");
         producerSource.put("sourceId", "producer-ledger:sha256:" + ledgerHash);
         producerSource.put("complete", true);
         ArrayNode outcomes = producerSource.putArray("outcomes");
 
-        for (Map.Entry<String, String> intent : intentHashes.entrySet()) {
+        for (Map.Entry<String, String> intent : new java.util.TreeMap<>(intentHashes).entrySet()) {
             String recordId = intent.getKey();
             JsonNode acknowledgement = confirmedAcks.get(recordId);
-            boolean ambiguous = outcomeCounts.getOrDefault(recordId, 0) > 1;
+            boolean hasUnknown = unknownOutcomes.contains(recordId);
+            boolean hasFailure = failedOutcomes.contains(recordId);
+            boolean hasAck = acknowledgement != null;
+            boolean ambiguous = outcomeCounts.getOrDefault(recordId, 0) > 1
+                    || (hasAck && hasUnknown)
+                    || (hasAck && hasFailure)
+                    || (hasUnknown && hasFailure);
 
             ObjectNode outcome = outcomes.addObject();
             outcome.put("recordId", recordId);
@@ -362,24 +410,31 @@ final class RecordVerifier {
 
             if (ambiguous) {
                 outcome.put("outcome", "UNKNOWN");
-            } else if (acknowledgement != null) {
+            } else if (hasAck) {
                 outcome.put("outcome", "ACKNOWLEDGED");
                 outcome.put("topic", acknowledgement.path("topic").asText());
                 outcome.put("partition", acknowledgement.path("partition").asInt());
                 outcome.put("offset", acknowledgement.path("offset").asLong());
-            } else if (unknownOutcomes.contains(recordId)
-                    || !failedOutcomes.contains(recordId)) {
+            } else if (hasUnknown) {
                 outcome.put("outcome", "UNKNOWN");
-            } else {
+            } else if (hasFailure) {
                 outcome.put("outcome", "NOT_ACKNOWLEDGED");
+            } else {
+                outcome.put("outcome", "UNKNOWN");
             }
         }
 
         ObjectNode readbackSource = bundle.putObject("postRecoveryReadback");
-        readbackSource.put("sourceId", "post-recovery-readback:" + run.runId() + ":" + UUID.randomUUID());
+        readbackSource.put("sourceId", "post-recovery-readback:" + runId + ":" + UUID.randomUUID());
         readbackSource.put("complete", scanComplete);
         ArrayNode observed = readbackSource.putArray("records");
-        for (List<ObservedRecord> records : observedById.values()) {
+        for (Map.Entry<String, List<ObservedRecord>> entry
+                : new java.util.TreeMap<>(observedById).entrySet()) {
+            List<ObservedRecord> records = entry.getValue().stream()
+                    .sorted(java.util.Comparator.comparing(ObservedRecord::topic)
+                            .thenComparingInt(ObservedRecord::partition)
+                            .thenComparingLong(ObservedRecord::offset))
+                    .toList();
             for (ObservedRecord record : records) {
                 ObjectNode item = observed.addObject();
                 item.put("recordId", record.recordId());
@@ -389,14 +444,7 @@ final class RecordVerifier {
                 item.put("offset", record.offset());
             }
         }
-
-        Files.writeString(
-                absolutePath,
-                JsonSupport.MAPPER.writerWithDefaultPrettyPrinter().writeValueAsString(bundle)
-                        + System.lineSeparator(),
-                StandardCharsets.UTF_8,
-                StandardOpenOption.CREATE_NEW,
-                StandardOpenOption.WRITE);
+        return bundle;
     }
 
     private Map<String, List<ObservedRecord>> scanTopic(RunStore.Run run, long timeoutMs) throws Exception {
@@ -495,7 +543,7 @@ final class RecordVerifier {
     record VerificationResult(String status, ObjectNode report) {
     }
 
-    private record ObservedRecord(
+    record ObservedRecord(
             String recordId, String topic, int partition, long offset, String payloadSha256) {
     }
 }
