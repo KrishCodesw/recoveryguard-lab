@@ -108,9 +108,20 @@ jobs:
             --output-dir "$GROUND_TRUTH_OUTPUT/runs" \
             --run-id "$GROUND_TRUTH_RUN_ID" \
             --report "$GROUND_TRUTH_OUTPUT/reports/$GROUND_TRUTH_RUN_ID.json" \
+            --evidence-bundle "$GROUND_TRUTH_OUTPUT/evidence/$GROUND_TRUTH_RUN_ID.json" \
             --timeout-ms 60000
           jq -e '.status == "PASS" and .confirmedWrites == 200 and .preservedWrites == 200' \
             "$GROUND_TRUTH_OUTPUT/reports/$GROUND_TRUTH_RUN_ID.json"
+          jq -e '
+            .schemaVersion == 1
+            and .runId == env.GROUND_TRUTH_RUN_ID
+            and (.clusterId | type == "string" and length > 0)
+            and .producerAcknowledgements.complete == true
+            and .postRecoveryReadback.complete == true
+            and .producerAcknowledgements.sourceId != .postRecoveryReadback.sourceId
+            and ([.producerAcknowledgements.outcomes[] | select(.outcome == "ACKNOWLEDGED")] | length) == 200
+            and ([.postRecoveryReadback.records[]] | length) == 200
+          ' "$GROUND_TRUTH_OUTPUT/evidence/$GROUND_TRUTH_RUN_ID.json"
 
       - name: Show Kafka logs on failure
         if: failure()

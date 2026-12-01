@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.StringReader;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.channels.FileLock;
@@ -154,30 +155,44 @@ final class EventLedger {
         return event;
     }
 
+    /**
+     * Reads and hashes one stable ledger version. The same locks used by append
+     * remain held until both the parsed events and source hash are captured.
+     */
+    Snapshot readSnapshot() throws IOException {
+        ReentrantLock localLock = JVM_LOCKS.computeIfAbsent(lockPath, ignored -> new ReentrantLock());
+        localLock.lock();
+        try (FileChannel lockChannel = FileChannel.open(
+                     lockPath, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
+             FileLock ignored = lockChannel.lock()) {
+            byte[] sourceBytes = Files.readAllBytes(ledgerPath);
+            List<JsonNode> events = readAll(sourceBytes);
+            return new Snapshot(events, Hashing.sha256(sourceBytes));
+        } finally {
+            localLock.unlock();
+        }
+    }
+
     List<JsonNode> readAll() throws IOException {
-        List<JsonNode> events = new ArrayList<>();
         if (!Files.exists(ledgerPath)) {
             throw new IOException("Ledger does not exist: " + ledgerPath);
         }
-        long fileSize = Files.size(ledgerPath);
-        if (fileSize == 0) {
+        return readAll(Files.readAllBytes(ledgerPath));
+    }
+
+    private List<JsonNode> readAll(byte[] sourceBytes) throws IOException {
+        if (sourceBytes.length == 0) {
             return List.of();
         }
-        try (FileChannel channel = FileChannel.open(ledgerPath, StandardOpenOption.READ)) {
-            ByteBuffer lastByte = ByteBuffer.allocate(1);
-            int read = channel.read(lastByte, fileSize - 1);
-            if (read != 1) {
-                throw new IOException("Could not inspect the final ledger byte");
-            }
-            lastByte.flip();
-            if (lastByte.get() != (byte) '\n') {
-                throw new IOException("Ledger has an incomplete final line");
-            }
+        if (sourceBytes[sourceBytes.length - 1] != (byte) '\n') {
+            throw new IOException("Ledger has an incomplete final line");
         }
 
+        List<JsonNode> events = new ArrayList<>();
         String expectedPreviousHash = "0".repeat(64);
         java.util.Set<String> eventIds = new java.util.HashSet<>();
-        try (BufferedReader reader = Files.newBufferedReader(ledgerPath, StandardCharsets.UTF_8)) {
+        try (BufferedReader reader = new BufferedReader(
+                new StringReader(new String(sourceBytes, StandardCharsets.UTF_8)))) {
             String line;
             long lineNumber = 0;
             while ((line = reader.readLine()) != null) {
@@ -215,7 +230,8 @@ final class EventLedger {
 
                 ObjectNode eventWithoutHash = ((ObjectNode) parsed).deepCopy();
                 eventWithoutHash.remove("eventHash");
-                String computedHash = Hashing.sha256(JsonSupport.MAPPER.writeValueAsBytes(eventWithoutHash));
+                String computedHash = Hashing.sha256(
+                        JsonSupport.MAPPER.writeValueAsBytes(eventWithoutHash));
                 if (!computedHash.equals(eventHash)) {
                     throw new IOException("Ledger event hash mismatch at line " + lineNumber);
                 }
@@ -228,6 +244,15 @@ final class EventLedger {
 
     Path path() {
         return ledgerPath;
+    }
+
+    record Snapshot(List<JsonNode> events, String sha256) {
+        Snapshot {
+            events = List.copyOf(events);
+            if (sha256 == null || !sha256.matches("[0-9a-f]{64}")) {
+                throw new IllegalArgumentException("sha256 must be a lowercase SHA-256 hash");
+            }
+        }
     }
 
     record Entry(String eventType, Map<String, ?> fields) {

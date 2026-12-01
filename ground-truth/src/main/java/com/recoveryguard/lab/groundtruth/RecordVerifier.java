@@ -1,6 +1,7 @@
 package com.recoveryguard.lab.groundtruth;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.apache.kafka.clients.admin.AdminClient;
 import org.apache.kafka.clients.admin.AdminClientConfig;
@@ -27,17 +28,24 @@ import java.util.List;
 import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
 final class RecordVerifier {
     private static final Duration POLL_INTERVAL = Duration.ofMillis(500);
 
     VerificationResult verify(RunStore.Run run, Path reportPath, long timeoutMs) throws Exception {
+        return verify(run, reportPath, null, timeoutMs);
+    }
+
+    VerificationResult verify(
+            RunStore.Run run, Path reportPath, Path evidenceBundlePath, long timeoutMs) throws Exception {
         if (timeoutMs < 1_000 || timeoutMs > 900_000) {
             throw new IllegalArgumentException("timeoutMs must be between 1000 and 900000");
         }
 
-        List<JsonNode> events = run.ledger().readAll();
+        EventLedger.Snapshot ledgerSnapshot = run.ledger().readSnapshot();
+        List<JsonNode> events = ledgerSnapshot.events();
         Map<String, String> intentHashes = new HashMap<>();
         Map<String, JsonNode> confirmedAcks = new HashMap<>();
         Set<String> unknownOutcomes = new HashSet<>();
@@ -116,6 +124,21 @@ final class RecordVerifier {
         boolean scanComplete = observedById != null;
         if (!scanComplete) {
             observedById = Map.of();
+        }
+        if (evidenceBundlePath != null) {
+            String clusterId = readClusterId(run, timeoutMs);
+            writeEvidenceBundle(
+                    run,
+                    evidenceBundlePath,
+                    events,
+                    intentHashes,
+                    confirmedAcks,
+                    unknownOutcomes,
+                    failedOutcomes,
+                    observedById,
+                    scanComplete,
+                    clusterId,
+                    ledgerSnapshot.sha256());
         }
 
         int confirmedCount = confirmedAcks.size();
@@ -265,6 +288,173 @@ final class RecordVerifier {
         return new VerificationResult(status, report);
     }
 
+    private String readClusterId(RunStore.Run run, long timeoutMs) throws Exception {
+        Properties properties = new Properties();
+        properties.put(AdminClientConfig.BOOTSTRAP_SERVERS_CONFIG, run.bootstrapServers());
+        try (AdminClient admin = AdminClient.create(properties)) {
+            String clusterId = admin.describeCluster().clusterId()
+                    .get(timeoutMs, TimeUnit.MILLISECONDS);
+            if (clusterId == null || clusterId.isBlank()) {
+                throw new IOException("Kafka did not return a cluster ID");
+            }
+            return clusterId;
+        }
+    }
+
+    private void writeEvidenceBundle(
+            RunStore.Run run,
+            Path bundlePath,
+            List<JsonNode> events,
+            Map<String, String> intentHashes,
+            Map<String, JsonNode> confirmedAcks,
+            Set<String> unknownOutcomes,
+            Set<String> failedOutcomes,
+            Map<String, List<ObservedRecord>> observedById,
+            boolean scanComplete,
+            String clusterId,
+            String ledgerHash) throws Exception {
+
+        Path absolutePath = resolveEvidenceBundlePath(bundlePath, run.directory());
+
+        ObjectNode bundle = createEvidenceBundle(
+                run.runId(),
+                clusterId,
+                ledgerHash,
+                events,
+                intentHashes,
+                confirmedAcks,
+                unknownOutcomes,
+                failedOutcomes,
+                observedById,
+                scanComplete);
+
+        Files.writeString(
+                absolutePath,
+                JsonSupport.MAPPER.writerWithDefaultPrettyPrinter().writeValueAsString(bundle)
+                        + System.lineSeparator(),
+                StandardCharsets.UTF_8,
+                StandardOpenOption.CREATE_NEW,
+                StandardOpenOption.WRITE);
+    }
+
+    static Path resolveEvidenceBundlePath(Path bundlePath, Path runDirectory) throws IOException {
+        if (bundlePath == null || runDirectory == null) {
+            throw new IllegalArgumentException("bundlePath and runDirectory are required");
+        }
+        Path requestedPath = bundlePath.toAbsolutePath().normalize();
+        Path realRunDirectory = runDirectory.toRealPath();
+        Path parent = requestedPath.getParent();
+        if (parent == null) {
+            parent = Path.of(".").toAbsolutePath().normalize();
+        }
+        Files.createDirectories(parent);
+        Path realParent = parent.toRealPath();
+        Path fileName = requestedPath.getFileName();
+        if (fileName == null) {
+            throw new IllegalArgumentException("Evidence bundle path must identify a file");
+        }
+        Path absolutePath = realParent.resolve(fileName).normalize();
+        if (absolutePath.startsWith(realRunDirectory)) {
+            throw new IllegalArgumentException("Write the evidence bundle outside the run directory");
+        }
+        return absolutePath;
+    }
+
+    static ObjectNode createEvidenceBundle(
+            String runId,
+            String clusterId,
+            String ledgerHash,
+            List<JsonNode> events,
+            Map<String, String> intentHashes,
+            Map<String, JsonNode> confirmedAcks,
+            Set<String> unknownOutcomes,
+            Set<String> failedOutcomes,
+            Map<String, List<ObservedRecord>> observedById,
+            boolean scanComplete) {
+
+        if (runId == null || runId.isBlank()
+                || clusterId == null || clusterId.isBlank()
+                || ledgerHash == null || !ledgerHash.matches("[0-9a-f]{64}")) {
+            throw new IllegalArgumentException("runId, clusterId, and ledgerHash are required");
+        }
+
+        Map<String, Integer> outcomeCounts = new HashMap<>();
+        for (JsonNode event : events) {
+            String type = event.path("eventType").asText();
+            if (type.equals("ACK_CONFIRMED")
+                    || type.equals("OUTCOME_UNKNOWN")
+                    || type.equals("SEND_ERROR")) {
+                String recordId = event.path("recordId").asText();
+                if (!recordId.isBlank()) {
+                    outcomeCounts.merge(recordId, 1, Integer::sum);
+                }
+            }
+        }
+
+        ObjectNode bundle = JsonSupport.MAPPER.createObjectNode();
+        bundle.put("schemaVersion", 1);
+        bundle.put("clusterId", clusterId);
+        bundle.put("runId", runId);
+
+        ObjectNode producerSource = bundle.putObject("producerAcknowledgements");
+        producerSource.put("sourceId", "producer-ledger:sha256:" + ledgerHash);
+        producerSource.put("complete", true);
+        ArrayNode outcomes = producerSource.putArray("outcomes");
+
+        for (Map.Entry<String, String> intent : new java.util.TreeMap<>(intentHashes).entrySet()) {
+            String recordId = intent.getKey();
+            JsonNode acknowledgement = confirmedAcks.get(recordId);
+            boolean hasUnknown = unknownOutcomes.contains(recordId);
+            boolean hasFailure = failedOutcomes.contains(recordId);
+            boolean hasAck = acknowledgement != null;
+            boolean ambiguous = outcomeCounts.getOrDefault(recordId, 0) > 1
+                    || (hasAck && hasUnknown)
+                    || (hasAck && hasFailure)
+                    || (hasUnknown && hasFailure);
+
+            ObjectNode outcome = outcomes.addObject();
+            outcome.put("recordId", recordId);
+            outcome.put("payloadSha256", intent.getValue());
+
+            if (ambiguous) {
+                outcome.put("outcome", "UNKNOWN");
+            } else if (hasAck) {
+                outcome.put("outcome", "ACKNOWLEDGED");
+                outcome.put("topic", acknowledgement.path("topic").asText());
+                outcome.put("partition", acknowledgement.path("partition").asInt());
+                outcome.put("offset", acknowledgement.path("offset").asLong());
+            } else if (hasUnknown) {
+                outcome.put("outcome", "UNKNOWN");
+            } else if (hasFailure) {
+                outcome.put("outcome", "NOT_ACKNOWLEDGED");
+            } else {
+                outcome.put("outcome", "UNKNOWN");
+            }
+        }
+
+        ObjectNode readbackSource = bundle.putObject("postRecoveryReadback");
+        readbackSource.put("sourceId", "post-recovery-readback:" + runId + ":" + UUID.randomUUID());
+        readbackSource.put("complete", scanComplete);
+        ArrayNode observed = readbackSource.putArray("records");
+        for (Map.Entry<String, List<ObservedRecord>> entry
+                : new java.util.TreeMap<>(observedById).entrySet()) {
+            List<ObservedRecord> records = entry.getValue().stream()
+                    .sorted(java.util.Comparator.comparing(ObservedRecord::topic)
+                            .thenComparingInt(ObservedRecord::partition)
+                            .thenComparingLong(ObservedRecord::offset))
+                    .toList();
+            for (ObservedRecord record : records) {
+                ObjectNode item = observed.addObject();
+                item.put("recordId", record.recordId());
+                item.put("payloadSha256", record.payloadSha256());
+                item.put("topic", record.topic());
+                item.put("partition", record.partition());
+                item.put("offset", record.offset());
+            }
+        }
+        return bundle;
+    }
+
     private Map<String, List<ObservedRecord>> scanTopic(RunStore.Run run, long timeoutMs) throws Exception {
         Properties adminProperties = new Properties();
         adminProperties.put(AdminClientConfig.BOOTSTRAP_SERVERS_CONFIG, run.bootstrapServers());
@@ -319,7 +509,7 @@ final class RecordVerifier {
                             : Hashing.sha256(record.value().getBytes(StandardCharsets.UTF_8));
                     recordsById.computeIfAbsent(record.key(), ignored -> new ArrayList<>())
                             .add(new ObservedRecord(
-                                    record.topic(), record.partition(), record.offset(), payloadHash));
+                                    record.key(), record.topic(), record.partition(), record.offset(), payloadHash));
                 }
 
                 complete = true;
@@ -361,6 +551,7 @@ final class RecordVerifier {
     record VerificationResult(String status, ObjectNode report) {
     }
 
-    private record ObservedRecord(String topic, int partition, long offset, String payloadSha256) {
+    record ObservedRecord(
+            String recordId, String topic, int partition, long offset, String payloadSha256) {
     }
 }
