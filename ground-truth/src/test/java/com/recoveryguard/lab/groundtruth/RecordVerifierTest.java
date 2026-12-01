@@ -5,13 +5,18 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.common.TopicPartition;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import java.util.List;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Map;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class RecordVerifierTest {
@@ -20,6 +25,33 @@ class RecordVerifierTest {
     private static final String RECORD_ID = "record-001";
     private static final String PAYLOAD_HASH = "a".repeat(64);
     private static final String LEDGER_HASH = "b".repeat(64);
+
+    @TempDir
+    Path temporaryDirectory;
+
+    @Test
+    void refusesEvidencePathThatUsesSymlinkIntoRunDirectory() throws Exception {
+        Path runDirectory = temporaryDirectory.resolve("run");
+        Files.createDirectories(runDirectory);
+        Path outsideAlias = temporaryDirectory.resolve("outside-alias");
+        Files.createSymbolicLink(outsideAlias, runDirectory);
+
+        assertThrows(IllegalArgumentException.class,
+                () -> RecordVerifier.resolveEvidenceBundlePath(
+                        outsideAlias.resolve("evidence.json"), runDirectory));
+    }
+
+    @Test
+    void resolvesEvidencePathOutsideRunDirectory() throws Exception {
+        Path runDirectory = temporaryDirectory.resolve("run");
+        Files.createDirectories(runDirectory);
+        Path requested = temporaryDirectory.resolve("exports/evidence.json");
+
+        Path resolved = RecordVerifier.resolveEvidenceBundlePath(requested, runDirectory);
+
+        assertEquals(requested.toAbsolutePath().normalize(), resolved);
+        assertTrue(Files.isDirectory(resolved.getParent()));
+    }
 
     @Test
     void includesOnlyRecordsBeforeCapturedEndOffset() {
