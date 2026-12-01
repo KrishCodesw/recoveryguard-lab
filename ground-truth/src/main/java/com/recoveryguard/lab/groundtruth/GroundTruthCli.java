@@ -99,11 +99,18 @@ public final class GroundTruthCli {
                 Path report = options.containsKey("report")
                         ? Path.of(options.get("report"))
                         : defaultReportPath(run);
+                Path evidenceBundle = options.containsKey("evidence-bundle")
+                        ? Path.of(options.get("evidence-bundle"))
+                        : null;
                 long timeoutMs = parsePositiveLong(options.getOrDefault("timeout-ms", "60000"), "timeout-ms");
                 RecordVerifier.VerificationResult result =
-                        new RecordVerifier().verify(run, report, timeoutMs);
+                        new RecordVerifier().verify(run, report, evidenceBundle, timeoutMs);
                 printJson(result.report());
                 System.out.println("Report written to " + report.toAbsolutePath().normalize());
+                if (evidenceBundle != null) {
+                    System.out.println("Record evidence bundle written to "
+                            + evidenceBundle.toAbsolutePath().normalize());
+                }
                 return result.status().equals("PASS") ? 0 : 1;
             }
             case "show-ledger" -> {
@@ -133,7 +140,7 @@ public final class GroundTruthCli {
                 "produce", java.util.Set.of("run-id", "count", "output-dir", "payload-bytes", "interval-ms"),
                 "failure-start", java.util.Set.of("run-id", "failure-id", "target", "action", "output-dir", "details"),
                 "failure-end", java.util.Set.of("run-id", "failure-id", "result", "output-dir", "details"),
-                "verify", java.util.Set.of("run-id", "output-dir", "report", "timeout-ms"),
+                "verify", java.util.Set.of("run-id", "output-dir", "report", "evidence-bundle", "timeout-ms"),
                 "show-ledger", java.util.Set.of("run-id", "output-dir")
         );
         java.util.Set<String> allowed = supported.get(command);
@@ -213,7 +220,8 @@ public final class GroundTruthCli {
                                [--output-dir DIR] [--details TEXT]
                   failure-end --run-id ID --failure-id ID --result RESULT
                              [--output-dir DIR] [--details TEXT]
-                  verify --run-id ID [--output-dir DIR] [--report FILE] [--timeout-ms N]
+                  verify --run-id ID [--output-dir DIR] [--report FILE]
+                         [--evidence-bundle FILE] [--timeout-ms N]
                   show-ledger --run-id ID [--output-dir DIR]
                   help
 
