@@ -42,6 +42,21 @@ class EventLedgerTest {
     }
 
     @Test
+    void readsEventsAndHashFromOneLockedLedgerSnapshot() throws Exception {
+        EventLedger ledger = new EventLedger(temporaryDirectory.resolve("snapshot-run"), "snapshot-run");
+        ledger.append("SEND_INTENT", Map.of(
+                "recordId", "record-1",
+                "payloadSha256", "a".repeat(64)));
+
+        EventLedger.Snapshot snapshot = ledger.readSnapshot();
+
+        assertEquals(1, snapshot.events().size());
+        assertEquals("record-1", snapshot.events().get(0).path("recordId").asText());
+        assertEquals(Hashing.sha256(Files.readAllBytes(ledger.path())), snapshot.sha256());
+        assertEquals(64, snapshot.sha256().length());
+    }
+
+    @Test
     void refusesToAppendAfterAnIncompleteFinalLine() throws Exception {
         Path runDirectory = temporaryDirectory.resolve("run-2");
         Files.createDirectories(runDirectory);
