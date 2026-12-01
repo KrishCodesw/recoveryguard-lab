@@ -1,6 +1,7 @@
 package com.recoveryguard.lab.groundtruth;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.apache.kafka.clients.admin.AdminClient;
 import org.apache.kafka.clients.admin.AdminClientConfig;
@@ -33,6 +34,11 @@ final class RecordVerifier {
     private static final Duration POLL_INTERVAL = Duration.ofMillis(500);
 
     VerificationResult verify(RunStore.Run run, Path reportPath, long timeoutMs) throws Exception {
+        return verify(run, reportPath, null, timeoutMs);
+    }
+
+    VerificationResult verify(
+            RunStore.Run run, Path reportPath, Path evidenceBundlePath, long timeoutMs) throws Exception {
         if (timeoutMs < 1_000 || timeoutMs > 900_000) {
             throw new IllegalArgumentException("timeoutMs must be between 1000 and 900000");
         }
@@ -116,6 +122,20 @@ final class RecordVerifier {
         boolean scanComplete = observedById != null;
         if (!scanComplete) {
             observedById = Map.of();
+        }
+        if (evidenceBundlePath != null) {
+            String clusterId = readClusterId(run, timeoutMs);
+            writeEvidenceBundle(
+                    run,
+                    evidenceBundlePath,
+                    events,
+                    intentHashes,
+                    confirmedAcks,
+                    unknownOutcomes,
+                    failedOutcomes,
+                    observedById,
+                    scanComplete,
+                    clusterId);
         }
 
         int confirmedCount = confirmedAcks.size();
@@ -263,6 +283,109 @@ final class RecordVerifier {
         }
 
         return new VerificationResult(status, report);
+    }
+
+    private String readClusterId(RunStore.Run run, long timeoutMs) throws Exception {
+        Properties properties = new Properties();
+        properties.put(AdminClientConfig.BOOTSTRAP_SERVERS_CONFIG, run.bootstrapServers());
+        try (AdminClient admin = AdminClient.create(properties)) {
+            String clusterId = admin.describeCluster().clusterId()
+                    .get(timeoutMs, TimeUnit.MILLISECONDS);
+            if (clusterId == null || clusterId.isBlank()) {
+                throw new IOException("Kafka did not return a cluster ID");
+            }
+            return clusterId;
+        }
+    }
+
+    private void writeEvidenceBundle(
+            RunStore.Run run,
+            Path bundlePath,
+            List<JsonNode> events,
+            Map<String, String> intentHashes,
+            Map<String, JsonNode> confirmedAcks,
+            Set<String> unknownOutcomes,
+            Set<String> failedOutcomes,
+            Map<String, List<ObservedRecord>> observedById,
+            boolean scanComplete,
+            String clusterId) throws Exception {
+
+        Path absolutePath = bundlePath.toAbsolutePath().normalize();
+        if (absolutePath.startsWith(run.directory())) {
+            throw new IllegalArgumentException("Write the evidence bundle outside the run directory");
+        }
+        Path parent = absolutePath.getParent();
+        if (parent != null) {
+            Files.createDirectories(parent);
+        }
+
+        Map<String, Integer> outcomeCounts = new HashMap<>();
+        for (JsonNode event : events) {
+            String type = event.path("eventType").asText();
+            if (type.equals("ACK_CONFIRMED")
+                    || type.equals("OUTCOME_UNKNOWN")
+                    || type.equals("SEND_ERROR")) {
+                outcomeCounts.merge(event.path("recordId").asText(), 1, Integer::sum);
+            }
+        }
+
+        String ledgerHash = Hashing.sha256(Files.readAllBytes(run.ledger().path()));
+        ObjectNode bundle = JsonSupport.MAPPER.createObjectNode();
+        bundle.put("schemaVersion", 1);
+        bundle.put("clusterId", clusterId);
+        bundle.put("runId", run.runId());
+
+        ObjectNode producerSource = bundle.putObject("producerAcknowledgements");
+        producerSource.put("sourceId", "producer-ledger:sha256:" + ledgerHash);
+        producerSource.put("complete", true);
+        ArrayNode outcomes = producerSource.putArray("outcomes");
+
+        for (Map.Entry<String, String> intent : intentHashes.entrySet()) {
+            String recordId = intent.getKey();
+            JsonNode acknowledgement = confirmedAcks.get(recordId);
+            boolean ambiguous = outcomeCounts.getOrDefault(recordId, 0) > 1;
+
+            ObjectNode outcome = outcomes.addObject();
+            outcome.put("recordId", recordId);
+            outcome.put("payloadSha256", intent.getValue());
+
+            if (ambiguous) {
+                outcome.put("outcome", "UNKNOWN");
+            } else if (acknowledgement != null) {
+                outcome.put("outcome", "ACKNOWLEDGED");
+                outcome.put("topic", acknowledgement.path("topic").asText());
+                outcome.put("partition", acknowledgement.path("partition").asInt());
+                outcome.put("offset", acknowledgement.path("offset").asLong());
+            } else if (unknownOutcomes.contains(recordId)
+                    || !failedOutcomes.contains(recordId)) {
+                outcome.put("outcome", "UNKNOWN");
+            } else {
+                outcome.put("outcome", "NOT_ACKNOWLEDGED");
+            }
+        }
+
+        ObjectNode readbackSource = bundle.putObject("postRecoveryReadback");
+        readbackSource.put("sourceId", "post-recovery-readback:" + run.runId() + ":" + UUID.randomUUID());
+        readbackSource.put("complete", scanComplete);
+        ArrayNode observed = readbackSource.putArray("records");
+        for (List<ObservedRecord> records : observedById.values()) {
+            for (ObservedRecord record : records) {
+                ObjectNode item = observed.addObject();
+                item.put("recordId", record.recordId());
+                item.put("payloadSha256", record.payloadSha256());
+                item.put("topic", record.topic());
+                item.put("partition", record.partition());
+                item.put("offset", record.offset());
+            }
+        }
+
+        Files.writeString(
+                absolutePath,
+                JsonSupport.MAPPER.writerWithDefaultPrettyPrinter().writeValueAsString(bundle)
+                        + System.lineSeparator(),
+                StandardCharsets.UTF_8,
+                StandardOpenOption.CREATE_NEW,
+                StandardOpenOption.WRITE);
     }
 
     private Map<String, List<ObservedRecord>> scanTopic(RunStore.Run run, long timeoutMs) throws Exception {
