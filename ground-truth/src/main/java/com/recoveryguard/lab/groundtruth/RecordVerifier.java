@@ -314,22 +314,7 @@ final class RecordVerifier {
             String clusterId,
             String ledgerHash) throws Exception {
 
-        Path requestedPath = bundlePath.toAbsolutePath().normalize();
-        Path runDirectory = run.directory().toRealPath();
-        Path parent = requestedPath.getParent();
-        if (parent == null) {
-            parent = Path.of(".").toAbsolutePath().normalize();
-        }
-        Files.createDirectories(parent);
-        Path realParent = parent.toRealPath();
-        Path fileName = requestedPath.getFileName();
-        if (fileName == null) {
-            throw new IllegalArgumentException("Evidence bundle path must identify a file");
-        }
-        Path absolutePath = realParent.resolve(fileName).normalize();
-        if (absolutePath.startsWith(runDirectory)) {
-            throw new IllegalArgumentException("Write the evidence bundle outside the run directory");
-        }
+        Path absolutePath = resolveEvidenceBundlePath(bundlePath, run.directory());
 
         ObjectNode bundle = createEvidenceBundle(
                 run.runId(),
@@ -350,6 +335,29 @@ final class RecordVerifier {
                 StandardCharsets.UTF_8,
                 StandardOpenOption.CREATE_NEW,
                 StandardOpenOption.WRITE);
+    }
+
+    static Path resolveEvidenceBundlePath(Path bundlePath, Path runDirectory) throws IOException {
+        if (bundlePath == null || runDirectory == null) {
+            throw new IllegalArgumentException("bundlePath and runDirectory are required");
+        }
+        Path requestedPath = bundlePath.toAbsolutePath().normalize();
+        Path realRunDirectory = runDirectory.toRealPath();
+        Path parent = requestedPath.getParent();
+        if (parent == null) {
+            parent = Path.of(".").toAbsolutePath().normalize();
+        }
+        Files.createDirectories(parent);
+        Path realParent = parent.toRealPath();
+        Path fileName = requestedPath.getFileName();
+        if (fileName == null) {
+            throw new IllegalArgumentException("Evidence bundle path must identify a file");
+        }
+        Path absolutePath = realParent.resolve(fileName).normalize();
+        if (absolutePath.startsWith(realRunDirectory)) {
+            throw new IllegalArgumentException("Write the evidence bundle outside the run directory");
+        }
+        return absolutePath;
     }
 
     static ObjectNode createEvidenceBundle(
