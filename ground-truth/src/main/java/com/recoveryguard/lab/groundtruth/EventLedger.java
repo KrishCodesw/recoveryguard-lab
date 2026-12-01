@@ -154,6 +154,24 @@ final class EventLedger {
         return event;
     }
 
+    /**
+     * Reads and hashes one stable ledger version. The same locks used by append
+     * remain held until both the parsed events and source hash are captured.
+     */
+    Snapshot readSnapshot() throws IOException {
+        ReentrantLock localLock = JVM_LOCKS.computeIfAbsent(lockPath, ignored -> new ReentrantLock());
+        localLock.lock();
+        try (FileChannel lockChannel = FileChannel.open(
+                     lockPath, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
+             FileLock ignored = lockChannel.lock()) {
+            List<JsonNode> events = readAll();
+            byte[] sourceBytes = Files.readAllBytes(ledgerPath);
+            return new Snapshot(events, Hashing.sha256(sourceBytes));
+        } finally {
+            localLock.unlock();
+        }
+    }
+
     List<JsonNode> readAll() throws IOException {
         List<JsonNode> events = new ArrayList<>();
         if (!Files.exists(ledgerPath)) {
@@ -228,6 +246,15 @@ final class EventLedger {
 
     Path path() {
         return ledgerPath;
+    }
+
+    record Snapshot(List<JsonNode> events, String sha256) {
+        Snapshot {
+            events = List.copyOf(events);
+            if (sha256 == null || !sha256.matches("[0-9a-f]{64}")) {
+                throw new IllegalArgumentException("sha256 must be a lowercase SHA-256 hash");
+            }
+        }
     }
 
     record Entry(String eventType, Map<String, ?> fields) {
