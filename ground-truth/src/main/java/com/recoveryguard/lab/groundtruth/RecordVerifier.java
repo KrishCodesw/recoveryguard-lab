@@ -28,6 +28,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
 final class RecordVerifier {
@@ -442,7 +443,7 @@ final class RecordVerifier {
                             : Hashing.sha256(record.value().getBytes(StandardCharsets.UTF_8));
                     recordsById.computeIfAbsent(record.key(), ignored -> new ArrayList<>())
                             .add(new ObservedRecord(
-                                    record.topic(), record.partition(), record.offset(), payloadHash));
+                                    record.key(), record.topic(), record.partition(), record.offset(), payloadHash));
                 }
 
                 complete = true;
@@ -484,6 +485,7 @@ final class RecordVerifier {
     record VerificationResult(String status, ObjectNode report) {
     }
 
-    private record ObservedRecord(String topic, int partition, long offset, String payloadSha256) {
+    private record ObservedRecord(
+            String recordId, String topic, int partition, long offset, String payloadSha256) {
     }
 }
