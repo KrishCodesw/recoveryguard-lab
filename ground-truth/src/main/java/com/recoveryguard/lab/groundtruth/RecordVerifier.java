@@ -44,7 +44,8 @@ final class RecordVerifier {
             throw new IllegalArgumentException("timeoutMs must be between 1000 and 900000");
         }
 
-        List<JsonNode> events = run.ledger().readAll();
+        EventLedger.Snapshot ledgerSnapshot = run.ledger().readSnapshot();
+        List<JsonNode> events = ledgerSnapshot.events();
         Map<String, String> intentHashes = new HashMap<>();
         Map<String, JsonNode> confirmedAcks = new HashMap<>();
         Set<String> unknownOutcomes = new HashSet<>();
@@ -136,7 +137,8 @@ final class RecordVerifier {
                     failedOutcomes,
                     observedById,
                     scanComplete,
-                    clusterId);
+                    clusterId,
+                    ledgerSnapshot.sha256());
         }
 
         int confirmedCount = confirmedAcks.size();
@@ -309,15 +311,24 @@ final class RecordVerifier {
             Set<String> failedOutcomes,
             Map<String, List<ObservedRecord>> observedById,
             boolean scanComplete,
-            String clusterId) throws Exception {
+            String clusterId,
+            String ledgerHash) throws Exception {
 
-        Path absolutePath = bundlePath.toAbsolutePath().normalize();
-        if (absolutePath.startsWith(run.directory())) {
-            throw new IllegalArgumentException("Write the evidence bundle outside the run directory");
+        Path requestedPath = bundlePath.toAbsolutePath().normalize();
+        Path runDirectory = run.directory().toRealPath();
+        Path parent = requestedPath.getParent();
+        if (parent == null) {
+            parent = Path.of(".").toAbsolutePath().normalize();
         }
-        Path parent = absolutePath.getParent();
-        if (parent != null) {
-            Files.createDirectories(parent);
+        Files.createDirectories(parent);
+        Path realParent = parent.toRealPath();
+        Path fileName = requestedPath.getFileName();
+        if (fileName == null) {
+            throw new IllegalArgumentException("Evidence bundle path must identify a file");
+        }
+        Path absolutePath = realParent.resolve(fileName).normalize();
+        if (absolutePath.startsWith(runDirectory)) {
+            throw new IllegalArgumentException("Write the evidence bundle outside the run directory");
         }
 
         Map<String, Integer> outcomeCounts = new HashMap<>();
@@ -330,7 +341,6 @@ final class RecordVerifier {
             }
         }
 
-        String ledgerHash = Hashing.sha256(Files.readAllBytes(run.ledger().path()));
         ObjectNode bundle = JsonSupport.MAPPER.createObjectNode();
         bundle.put("schemaVersion", 1);
         bundle.put("clusterId", clusterId);
