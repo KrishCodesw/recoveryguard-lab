@@ -62,8 +62,18 @@ failure_ended=0
 failed_service=""
 deadline=0
 
+# Bash and jq keep using the MSYS path. Java on Windows needs a native path.
+# On Linux and macOS, cygpath is not present and the original path is retained.
+java_path() {
+  if command -v cygpath >/dev/null 2>&1; then
+    cygpath -w "$1"
+  else
+    printf '%s\n' "$1"
+  fi
+}
+
 ground_truth() {
-  java -jar "$JAR" "$@" --output-dir "$OUTPUT_DIR"
+  java -jar "$JAR" "$@" --output-dir "$(java_path "$OUTPUT_DIR")"
 }
 
 cleanup() {
