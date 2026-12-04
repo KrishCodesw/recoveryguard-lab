@@ -68,6 +68,32 @@ public final class GroundTruthCli {
                 printJson(result);
                 return confirmed == count ? 0 : 1;
             }
+            case "produce-uncertain" -> {
+                require(options, "run-id");
+                RunStore.Run run = runStore.load(options.get("run-id"));
+                String toxiproxyApi = options.getOrDefault("toxiproxy-api", "http://localhost:8474");
+                long requestTimeoutMs = parsePositiveLong(
+                        options.getOrDefault("request-timeout-ms", "5000"), "request-timeout-ms");
+                long downstreamLatencyMs = parsePositiveLong(
+                        options.getOrDefault("downstream-latency-ms", "20000"), "downstream-latency-ms");
+                int payloadBytes = parsePositiveInt(
+                        options.getOrDefault("payload-bytes", "256"), "payload-bytes");
+                AcknowledgementUncertaintyProducer.Result result =
+                        new AcknowledgementUncertaintyProducer().run(
+                                run, toxiproxyApi, requestTimeoutMs, downstreamLatencyMs, payloadBytes);
+                ObjectNode output = JsonSupport.MAPPER.createObjectNode();
+                output.put("runId", result.runId());
+                output.put("warmupRecordId", result.warmupRecordId());
+                output.put("uncertainRecordId", result.uncertainRecordId());
+                output.put("producerOutcome", result.producerOutcome());
+                output.put("leaderBrokerId", result.leaderBrokerId());
+                output.put("proxyName", result.proxyName());
+                output.put("requestTimeoutMs", result.requestTimeoutMs());
+                output.put("downstreamLatencyMs", result.downstreamLatencyMs());
+                output.put("expectedTimeoutObserved", result.expectedTimeoutObserved());
+                printJson(output);
+                return result.expectedTimeoutObserved() ? 0 : 1;
+            }
             case "failure-start" -> {
                 require(options, "run-id", "failure-id", "target", "action");
                 RunStore.Run run = runStore.load(options.get("run-id"));
@@ -138,6 +164,8 @@ public final class GroundTruthCli {
         Map<String, java.util.Set<String>> supported = Map.of(
                 "create", java.util.Set.of("topic", "bootstrap-servers", "output-dir", "run-id", "description"),
                 "produce", java.util.Set.of("run-id", "count", "output-dir", "payload-bytes", "interval-ms"),
+                "produce-uncertain", java.util.Set.of("run-id", "output-dir", "toxiproxy-api",
+                        "request-timeout-ms", "downstream-latency-ms", "payload-bytes"),
                 "failure-start", java.util.Set.of("run-id", "failure-id", "target", "action", "output-dir", "details"),
                 "failure-end", java.util.Set.of("run-id", "failure-id", "result", "output-dir", "details"),
                 "verify", java.util.Set.of("run-id", "output-dir", "report", "evidence-bundle", "timeout-ms"),
@@ -216,6 +244,9 @@ public final class GroundTruthCli {
                   create --topic TOPIC --bootstrap-servers HOSTS [--output-dir DIR]
                          [--run-id ID] [--description TEXT]
                   produce --run-id ID --count N [--output-dir DIR] [--payload-bytes N]\n                          [--interval-ms N]
+                  produce-uncertain --run-id ID [--output-dir DIR] [--toxiproxy-api URL]
+                                    [--request-timeout-ms N] [--downstream-latency-ms N]
+                                    [--payload-bytes N]
                   failure-start --run-id ID --failure-id ID --target NODE --action ACTION
                                [--output-dir DIR] [--details TEXT]
                   failure-end --run-id ID --failure-id ID --result RESULT
@@ -231,7 +262,9 @@ public final class GroundTruthCli {
                   verification timeout: 60000 ms
 
                 Producer settings:
-                  acks=all, enable.idempotence=true, retries=Integer.MAX_VALUE
+                  produce: acks=all, enable.idempotence=true, retries=Integer.MAX_VALUE
+                  produce-uncertain: acks=all, retries=0; one warm-up record is acknowledged
+                    before Toxiproxy delays broker-to-producer responses for the uncertain record
 
                 Verification:
                   manually assigns topic partitions, disables auto-commit, and does not join a group.
