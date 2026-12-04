@@ -45,6 +45,12 @@ final class AcknowledgementUncertaintyProducer {
             throw new IllegalArgumentException("payloadBytes must be between 64 and 1000000");
         }
 
+        if (run.manifest().path("producerIdempotence").asBoolean(true)
+                || run.manifest().path("producerRetries").asInt(-1) != 0) {
+            throw new IllegalArgumentException(
+                    "RG-06 run manifest must declare producerIdempotence=false and producerRetries=0");
+        }
+
         long deliveryTimeoutMs = requestTimeoutMs * 2;
         ToxiproxyController toxiproxy = new ToxiproxyController(toxiproxyApi);
         toxiproxy.awaitReady(Duration.ofSeconds(15));
@@ -70,6 +76,7 @@ final class AcknowledgementUncertaintyProducer {
         String uncertainHash = Hashing.sha256(uncertainPayload);
 
         String proxyName = null;
+        int leaderBrokerId = -1;
         String toxicName = "rg06-" + UUID.randomUUID().toString().replace("-", "");
         boolean toxicInstalled = false;
         boolean uncertainOutcomeRecorded = false;
@@ -79,6 +86,14 @@ final class AcknowledgementUncertaintyProducer {
 
         try {
             producer = new KafkaProducer<>(properties);
+            run.ledger().append("RG06_PRODUCER_CONFIG", Map.of(
+                    "acks", "all",
+                    "enableIdempotence", false,
+                    "retries", 0,
+                    "requestTimeoutMs", requestTimeoutMs,
+                    "deliveryTimeoutMs", deliveryTimeoutMs,
+                    "maxInFlightRequestsPerConnection", 1,
+                    "faultListenerBootstrapServers", run.bootstrapServers()));
 
             appendIntent(run, warmupRecordId, warmupHash, payloadBytes);
             var warmupMetadata = producer.send(
@@ -100,7 +115,7 @@ final class AcknowledgementUncertaintyProducer {
                 throw new IOException("RG-06 topic has no current leader");
             }
 
-            int leaderBrokerId = partitions.get(0).leader().id();
+            leaderBrokerId = partitions.get(0).leader().id();
             if (leaderBrokerId < 1 || leaderBrokerId > 3) {
                 throw new IOException("RG-06 Lab has no proxy for broker ID " + leaderBrokerId);
             }
@@ -225,15 +240,8 @@ final class AcknowledgementUncertaintyProducer {
                 "completedAt", Instant.now().toString()));
 
         return new Result(run.runId(), warmupRecordId, uncertainRecordId,
-                "UNKNOWN", partitionsLeaderId(run, proxyName), proxyName,
+                "UNKNOWN", leaderBrokerId, proxyName,
                 requestTimeoutMs, downstreamLatencyMs, true);
-    }
-
-    private static int partitionsLeaderId(RunStore.Run run, String proxyName) {
-        if (proxyName == null || !proxyName.matches("kafka-[1-3]")) {
-            return -1;
-        }
-        return Integer.parseInt(proxyName.substring("kafka-".length()));
     }
 
     private static void appendIntent(
