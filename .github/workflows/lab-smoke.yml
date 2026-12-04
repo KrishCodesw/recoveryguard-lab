@@ -138,7 +138,7 @@ jobs:
     env:
       RG06_RUN_BASE: ci-rg06-${{ github.run_id }}-${{ github.run_attempt }}
       RG06_TOPIC_BASE: recoveryguard-rg06-${{ github.run_id }}-${{ github.run_attempt }}
-      RG06_OUTPUT_ROOT: ${{ runner.temp }}/recoveryguard-rg06
+      RG06_OUTPUT_ROOT: /tmp/recoveryguard-rg06
 
     steps:
       - name: Check out source
