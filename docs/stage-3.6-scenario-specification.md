@@ -211,6 +211,12 @@ Can Kafka restore the missing replica while the surviving brokers continue to pr
 
 Record producer throughput, p50/p95/p99 acknowledgement latency, broker CPU and memory, disk usage, network throughput, ISR membership, under-replicated partitions, replica fetcher lag where available, and time to restore the full ISR.
 
+### Initial Lab implementation
+
+The Lab runner `scripts/rg-01-sustained-load.sh` starts a bounded confirmed-write workload, waits for at least 100 durable acknowledgements, stops one follower, checks that the leader remains available and the ISR shrinks, then restarts the follower while production continues. It waits for ISR restoration and verifies the confirmed-write ledger.
+
+This runner is an initial implementation only. It does not measure the required host-specific baseline or prove a high-load level by itself. Preserve the producer log and verifier report. Record throughput, latency percentiles, broker resource use, replication lag, and recovery time in the experiment record. Require at least three clean repetitions before marking RG-01 complete.
+
 Do not describe a test as high-performance unless the measured workload and host limits are included in the report.
 
 ---
