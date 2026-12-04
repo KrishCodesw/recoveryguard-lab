@@ -19,6 +19,7 @@ MANIFEST="$RUN_DIR/manifest.json"
 LEDGER="$RUN_DIR/events.jsonl"
 PRODUCER_LOG="$RUN_DIR/producer.log"
 REPORT="$OUTPUT_DIR/reports/$RUN_ID-verification.json"
+EVIDENCE_BUNDLE="$OUTPUT_DIR/reports/$RUN_ID-evidence.json"
 
 if [[ -z "$RUN_ID" || -z "$TOPIC" ]]; then
   echo "Usage: $0 <run-id> <topic> [output-dir]" >&2
@@ -60,6 +61,7 @@ java_path() {
 JAR_PATH="$(java_path "$JAR")"
 OUTPUT_DIR_JAVA="$(java_path "$OUTPUT_DIR")"
 REPORT_JAVA="$(java_path "$REPORT")"
+EVIDENCE_JAVA="$(java_path "$EVIDENCE_BUNDLE")"
 mkdir -p "$(dirname "$REPORT")"
 
 failure_started=0
@@ -231,13 +233,22 @@ fi
 echo "Running independent record verification..."
 verify_status=0
 java -jar "$JAR_PATH" verify --output-dir "$OUTPUT_DIR_JAVA" \
-  --run-id "$RUN_ID" --report "$REPORT_JAVA" --timeout-ms 120000 || verify_status=$?
+  --run-id "$RUN_ID" --report "$REPORT_JAVA" --evidence-bundle "$EVIDENCE_JAVA" \
+  --timeout-ms 120000 || verify_status=$?
 if [[ "$verify_status" -ne 0 ]]; then
   echo "RG-01 verification did not PASS. See $REPORT" >&2
   exit 1
 fi
 
 jq -e '.status == "PASS" and .missingConfirmedWrites == 0' "$REPORT" >/dev/null
+jq -e '
+  .schemaVersion == 1
+  and .producerAcknowledgements.complete == true
+  and .postRecoveryReadback.complete == true
+  and .producerAcknowledgements.sourceId != .postRecoveryReadback.sourceId
+  and ([.producerAcknowledgements.outcomes[] | select(.outcome == "ACKNOWLEDGED")] | length) > 0
+  and ([.postRecoveryReadback.records[]] | length) > 0
+' "$EVIDENCE_BUNDLE" >/dev/null
 echo "RG-01 PASS: confirmed writes preserved and follower returned to the ISR."
 echo "Producer log: $PRODUCER_LOG"
 echo "Verification report: $REPORT"
