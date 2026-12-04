@@ -1,0 +1,20 @@
+[
+  {
+    "name": "kafka-1",
+    "listen": "0.0.0.0:8666",
+    "upstream": "kafka-1:29093",
+    "enabled": true
+  },
+  {
+    "name": "kafka-2",
+    "listen": "0.0.0.0:8667",
+    "upstream": "kafka-2:29093",
+    "enabled": true
+  },
+  {
+    "name": "kafka-3",
+    "listen": "0.0.0.0:8668",
+    "upstream": "kafka-3:29093",
+    "enabled": true
+  }
+]
