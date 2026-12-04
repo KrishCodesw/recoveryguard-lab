@@ -92,6 +92,8 @@ java -jar "$JAR_PATH" create \
   --run-id "$RUN_ID" \
   --topic "$TOPIC" \
   --bootstrap-servers "$BOOTSTRAP_SERVERS" \
+  --producer-idempotence false \
+  --producer-retries 0 \
   --description "RG-06 producer acknowledgement uncertainty through a downstream-only response delay"
 
 echo "Sending one confirmed warm-up record, then one uncertain record..."
