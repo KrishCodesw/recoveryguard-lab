@@ -17,7 +17,6 @@ import java.util.Properties;
 import java.util.UUID;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException as FutureTimeoutException;
 
 /**
  * Runs RG-06 by delaying only broker-to-client traffic after a confirmed
@@ -154,7 +153,7 @@ final class AcknowledgementUncertaintyProducer {
                     throw new IOException("RG-06 expected a producer TimeoutException but received "
                             + errorType + ": " + errorMessage, exception);
                 }
-            } catch (FutureTimeoutException exception) {
+            } catch (java.util.concurrent.TimeoutException exception) {
                 run.ledger().append("OUTCOME_UNKNOWN", Map.of(
                         "recordId", uncertainRecordId,
                         "topic", run.topic(),
