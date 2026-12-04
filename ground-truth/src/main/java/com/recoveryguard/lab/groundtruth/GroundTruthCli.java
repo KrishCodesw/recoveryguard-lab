@@ -39,11 +39,18 @@ public final class GroundTruthCli {
         switch (command) {
             case "create" -> {
                 require(options, "topic", "bootstrap-servers");
+                boolean producerIdempotence = parseBoolean(
+                        options.getOrDefault("producer-idempotence", "true"), "producer-idempotence");
+                int producerRetries = parseNonNegativeInt(
+                        options.getOrDefault("producer-retries", Integer.toString(Integer.MAX_VALUE)),
+                        "producer-retries");
                 RunStore.Run run = runStore.create(
                         options.get("run-id"),
                         options.get("topic"),
                         options.get("bootstrap-servers"),
-                        options.getOrDefault("description", "")
+                        options.getOrDefault("description", ""),
+                        producerIdempotence,
+                        producerRetries
                 );
                 ObjectNode result = JsonSupport.MAPPER.createObjectNode();
                 result.put("status", "CREATED");
@@ -162,7 +169,8 @@ public final class GroundTruthCli {
 
     private static void validateOptions(String command, Map<String, String> options) {
         Map<String, java.util.Set<String>> supported = Map.of(
-                "create", java.util.Set.of("topic", "bootstrap-servers", "output-dir", "run-id", "description"),
+                "create", java.util.Set.of("topic", "bootstrap-servers", "output-dir", "run-id", "description",
+                        "producer-idempotence", "producer-retries"),
                 "produce", java.util.Set.of("run-id", "count", "output-dir", "payload-bytes", "interval-ms"),
                 "produce-uncertain", java.util.Set.of("run-id", "output-dir", "toxiproxy-api",
                         "request-timeout-ms", "downstream-latency-ms", "payload-bytes"),
@@ -208,6 +216,28 @@ public final class GroundTruthCli {
         }
     }
 
+    private static boolean parseBoolean(String value, String field) {
+        if ("true".equalsIgnoreCase(value)) {
+            return true;
+        }
+        if ("false".equalsIgnoreCase(value)) {
+            return false;
+        }
+        throw new IllegalArgumentException(field + " must be true or false");
+    }
+
+    private static int parseNonNegativeInt(String value, String field) {
+        try {
+            int parsed = Integer.parseInt(value);
+            if (parsed < 0) {
+                throw new IllegalArgumentException(field + " must not be negative");
+            }
+            return parsed;
+        } catch (NumberFormatException exception) {
+            throw new IllegalArgumentException(field + " must be an integer", exception);
+        }
+    }
+
     private static int parsePositiveInt(String value, String field) {
         try {
             int parsed = Integer.parseInt(value);
@@ -242,7 +272,8 @@ public final class GroundTruthCli {
 
                 Commands:
                   create --topic TOPIC --bootstrap-servers HOSTS [--output-dir DIR]
-                         [--run-id ID] [--description TEXT]
+                         [--run-id ID] [--description TEXT] [--producer-idempotence true|false]
+                         [--producer-retries N]
                   produce --run-id ID --count N [--output-dir DIR] [--payload-bytes N]\n                          [--interval-ms N]
                   produce-uncertain --run-id ID [--output-dir DIR] [--toxiproxy-api URL]
                                     [--request-timeout-ms N] [--downstream-latency-ms N]
