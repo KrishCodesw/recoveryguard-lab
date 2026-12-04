@@ -115,8 +115,7 @@ final class AcknowledgementUncertaintyProducer {
                     "toxicType", "latency",
                     "toxicStream", "downstream",
                     "downstreamLatencyMs", downstreamLatencyMs,
-                    "producerRequestTimeoutMs", requestTimeoutMs,
-                    "recordedAt", Instant.now().toString()));
+                    "producerRequestTimeoutMs", requestTimeoutMs));
 
             toxiproxy.addDownstreamLatency(proxyName, toxicName, downstreamLatencyMs);
             toxicInstalled = true;
