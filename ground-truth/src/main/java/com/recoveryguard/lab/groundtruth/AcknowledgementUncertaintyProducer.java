@@ -132,8 +132,8 @@ final class AcknowledgementUncertaintyProducer {
                     "downstreamLatencyMs", downstreamLatencyMs,
                     "producerRequestTimeoutMs", requestTimeoutMs));
 
-            toxiproxy.addDownstreamLatency(proxyName, toxicName, downstreamLatencyMs);
             toxicInstalled = true;
+            toxiproxy.addDownstreamLatency(proxyName, toxicName, downstreamLatencyMs);
 
             try {
                 var metadata = producer.send(

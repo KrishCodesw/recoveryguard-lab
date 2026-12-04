@@ -42,6 +42,19 @@ class GroundTruthCliTest {
     }
 
     @Test
+    void rejectsIncompatibleSavedProducerSettingsBeforeConnectingToKafka() throws Exception {
+        RunStore.Run run = new RunStore(temporaryDirectory)
+                .create("invalid-producer-profile", "test-topic", "localhost:29092", "",
+                        true, 0);
+
+        IllegalArgumentException exception = assertThrows(IllegalArgumentException.class,
+                () -> new WorkloadProducer().produce(run, 1, 256, 0));
+
+        assertTrue(exception.getMessage().contains(
+                "enable.idempotence=true requires producerRetries greater than zero"));
+    }
+
+    @Test
     void defaultVerificationReportNamesAreUnique() throws Exception {
         RunStore.Run run = new RunStore(temporaryDirectory)
                 .create("report-run", "report-topic", "localhost:29092", "");

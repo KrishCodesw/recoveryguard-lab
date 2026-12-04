@@ -22,10 +22,12 @@ The Lab contains the Kafka cluster definition, test workloads, failure-injection
 
 | Path | Responsibility |
 |---|---|
-| `docker-compose.yml` | Three-broker KRaft cluster and isolated FAULT listener |\n| `config/toxiproxy.json` | Per-broker Toxiproxy routes for RG-06 response-delay tests |
+| `docker-compose.yml` | Three-broker KRaft cluster and isolated FAULT listener |
+| `config/toxiproxy.json` | Per-broker Toxiproxy routes for RG-06 response-delay tests |
 | `ground-truth/` | Producer, durable event ledger, failure recorder, and record verifier |
 | `scripts/smoke-test.sh` | Basic cluster and replication smoke test |
-| `scripts/rg-00-leader-failure.sh` | RG-00 active leader failure injection |\n| `scripts/rg-06-ack-uncertainty.sh` | RG-06 producer acknowledgement uncertainty experiment |
+| `scripts/rg-00-leader-failure.sh` | RG-00 active leader failure injection |
+| `scripts/rg-06-ack-uncertainty.sh` | RG-06 producer acknowledgement uncertainty experiment |
 | `docs/stage-3.6-scenario-specification.md` | Scenario catalogue, evidence requirements, and experiment plan |
 | `.github/workflows/` | Cluster smoke tests and ground-truth CI |
 
@@ -44,7 +46,8 @@ The Compose file starts three Apache Kafka 4.4.0 nodes. Each node has broker and
 | Default replication factor | 3 |
 | Minimum in-sync replicas | 2 |
 | Listener security | PLAINTEXT for local testing |
-| Broker log storage | Temporary filesystem |\n| Fault proxy | Toxiproxy 2.12.0; isolated client path |
+| Broker log storage | Temporary filesystem |
+| Fault proxy | Toxiproxy 2.12.0; isolated client path |
 
 This topology is for local development and controlled experiments. It is not a production deployment template. Plaintext listeners must not be exposed to untrusted networks or used with production data.
 
@@ -56,7 +59,9 @@ This topology is for local development and controlled experiments. It is not a p
 | kafka-2 | `localhost:39092` |
 | kafka-3 | `localhost:49092` |
 
-Inside the Compose network, use `kafka-1:19092`, `kafka-2:19092`, and `kafka-3:19092`.\n\nThe isolated RG-06 listener uses host endpoints `localhost:8666`, `localhost:8667`, and `localhost:8668`. Toxiproxy's control API uses `localhost:8474`. Normal Product Observer traffic must continue to use the standard Kafka endpoints, not the fault listener.
+Inside the Compose network, use `kafka-1:19092`, `kafka-2:19092`, and `kafka-3:19092`.
+
+The isolated RG-06 listener uses host endpoints `localhost:8666`, `localhost:8667`, and `localhost:8668`. Toxiproxy's control API uses `localhost:8474`. Normal Product Observer traffic must continue to use the standard Kafka endpoints, not the fault listener.
 
 ### Start and check
 
@@ -201,7 +206,32 @@ java -jar ground-truth/target/ground-truth-0.1.0-SNAPSHOT.jar verify \
 
 Keep the manifest, ledger, producer log, verifier report, Kafka configuration, and relevant container logs with the experiment record.
 
-## 6.1 RG-06: producer acknowledgement uncertainty\n\nRG-06 tests a real request/response uncertainty case. The test client connects through a dedicated Kafka `FAULT` listener. Kafka advertises a separate proxy endpoint for each broker. Toxiproxy delays only downstream traffic (`broker -> producer`) on the proxy for the current partition leader. The request path (`producer -> broker`) remains available.\n\nThe runner first writes one confirmed warm-up record. This opens the leader connection and records a known acknowledgement. It then installs a downstream latency toxic, sends one new record with `acks=all`, `retries=0`, and `enable.idempotence=false`, and waits for the producer request timeout. The Lab records the producer result as `OUTCOME_UNKNOWN`. It removes the toxic in a `finally` path.\n\nThe independent verifier then reads the topic. The expected result is:\n\n- one confirmed warm-up write preserved;\n- one unknown producer outcome found in readback;\n- zero missing confirmed writes; and\n- verifier status `INCONCLUSIVE`.\n\nThe `INCONCLUSIVE` status is the correct result. The producer did not receive the acknowledgement, even though the record is present. Do not convert this outcome to `PASS` or to a data-loss claim.\n\nRun it with a unique topic and run ID:\n\n```bash\ndocker compose up -d --wait --wait-timeout 240\nmvn --batch-mode --no-transfer-progress -f ground-truth/pom.xml clean verify\nbash scripts/rg-06-ack-uncertainty.sh rg06-run-001 rg06-topic-001 runs/rg06-run-001\n```\n\nThe script writes a run manifest and ledger under `runs/rg06-run-001`, plus a verification report and evidence bundle under the supplied output root. Keep the run output for review. Do not reuse its topic or run ID.\n\n## 7. Record verifier results
+## 6.1 RG-06: producer acknowledgement uncertainty
+
+RG-06 tests a real request/response uncertainty case. The test client connects through a dedicated Kafka `FAULT` listener. Kafka advertises a separate proxy endpoint for each broker. Toxiproxy delays only downstream traffic (`broker -> producer`) on the proxy for the current partition leader. The request path (`producer -> broker`) remains available.
+
+The runner first writes one confirmed warm-up record. This opens the leader connection and records a known acknowledgement. It then installs a downstream latency toxic, sends one new record with `acks=all`, `retries=0`, and `enable.idempotence=false`, and waits for the producer request timeout. The Lab records the producer result as `OUTCOME_UNKNOWN`. It attempts to remove the named toxic in a `finally` path, including when the create request fails or its response is lost.
+
+The independent verifier then reads the topic. The expected result is:
+
+- one confirmed warm-up write preserved;
+- one unknown producer outcome found in readback;
+- zero missing confirmed writes; and
+- verifier status `INCONCLUSIVE`.
+
+The `INCONCLUSIVE` status is the correct result. The producer did not receive the acknowledgement, even though the record is present. Do not convert this outcome to `PASS` or to a data-loss claim.
+
+Run it with a unique topic and run ID:
+
+```bash
+docker compose up -d --wait --wait-timeout 240
+mvn --batch-mode --no-transfer-progress -f ground-truth/pom.xml clean verify
+bash scripts/rg-06-ack-uncertainty.sh rg06-run-001 rg06-topic-001 /tmp/rg06-output
+```
+
+The script writes the manifest and ledger under `<output-root>/runs/<run-id>/`. It writes the verification report and evidence bundle under `<output-root>/reports/`. Keep all run output for review. Do not reuse the topic or run ID.
+
+## 7. Record verifier results
 
 The verifier reads the topic from the beginning using manual partition assignment. It does not join a consumer group or commit offsets. It compares confirmed writes by record ID, payload hash, partition, and offset. It also reports unknown outcomes, duplicates, and records that are not in the ledger.
 
