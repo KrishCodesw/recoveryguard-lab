@@ -31,6 +31,8 @@ The cluster uses these host endpoints:
 
 Inside the Compose network, use the service endpoints on port `19092`.
 
+For RG-06 only, use the isolated fault listener endpoints `localhost:8666`, `localhost:8667`, and `localhost:8668`. Toxiproxy's control API is `http://localhost:8474`. Do not use these fault endpoints for normal Product Observer capture.
+
 ## 3. Run the smoke test
 
 ```bash
@@ -96,7 +98,25 @@ bash scripts/rg-00-leader-failure.sh <run-id> <topic-name>
 
 The script checks the run manifest and topic state before it stops the active partition leader. It attempts to restart the broker if it exits while the broker is stopped.
 
-## 8. Verify records
+## 8. Run RG-06 acknowledgement uncertainty
+
+Build the ground-truth JAR, start the Lab cluster, and run the isolated fault scenario:
+
+```bash
+docker compose up -d --wait --wait-timeout 240
+mvn --batch-mode --no-transfer-progress -f ground-truth/pom.xml clean verify
+bash scripts/rg-06-ack-uncertainty.sh <run-id> <unique-topic> runs/<run-id>
+```
+
+RG-06 uses a separate Kafka listener that routes client connections through Toxiproxy. It delays broker-to-producer responses on the current partition leader. It does not delay the producer request path.
+
+The runner uses one confirmed warm-up record, then sends one record with `acks=all`, `retries=0`, and idempotence disabled. It records the send intent before the send. The expected producer result is `OUTCOME_UNKNOWN`.
+
+The independent verifier must find the warm-up record and the unknown record. It must report one confirmed write preserved, one unknown outcome found, zero missing confirmed writes, and status `INCONCLUSIVE`.
+
+Do not interpret `INCONCLUSIVE` as data loss or as a pass. Preserve the manifest, event ledger, verification report, and evidence bundle.
+
+## 9. Verify records
 
 Run verification after the producer has completed and the scenario has reached the required state:
 
@@ -110,11 +130,11 @@ java -jar ground-truth/target/ground-truth-0.1.0-SNAPSHOT.jar verify \
 
 Review the full JSON report. Do not interpret `INCONCLUSIVE` or `INCOMPLETE` as a pass or as proven data loss.
 
-## 9. Preserve the run
+## 10. Preserve the run
 
 Retain the run manifest, event ledger, producer output, verifier report, Compose configuration, Kafka logs, and any product Observer report. Keep generated run data outside Git.
 
-## 10. Stop and reset
+## 11. Stop and reset
 
 ```bash
 docker compose down
@@ -122,7 +142,7 @@ docker compose down
 
 The broker log directories use a temporary filesystem. Container removal deletes broker data. Confirm that all required experiment evidence is saved before removing containers.
 
-## 11. Operational safety
+## 12. Operational safety
 
 - Use this environment only for controlled tests.
 - Do not connect production data.

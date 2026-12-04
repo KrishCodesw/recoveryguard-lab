@@ -448,6 +448,28 @@ Can the validator avoid a false data-loss verdict when the producer outcome is u
 
 This scenario is important for preventing false positive integrity failures. It tests the evidence boundary of RecoveryGuard, not only Kafka's replication behavior.
 
+### Current Lab implementation path
+
+The Lab implementation uses an isolated Kafka `FAULT` listener and one Toxiproxy route per broker. Kafka advertises the proxy endpoint for the FAULT listener. The normal PLAINTEXT and PLAINTEXT_HOST listeners remain available for the Product Observer and other Lab tools.
+
+The RG-06 runner performs this controlled sequence:
+
+1. Create a unique one-partition topic with RF=3 and min ISR=2.
+2. Create the run manifest with the actual producer profile: `acks=all`, `enable.idempotence=false`, and `retries=0`.
+3. Send and durably record one confirmed warm-up write. This opens the producer connection to the current partition leader.
+4. Read the current partition leader from Kafka metadata.
+5. Add a Toxiproxy latency toxic to the selected broker's **downstream** stream only.
+6. Send one new record. The request path remains open. Broker responses are delayed beyond the producer request timeout.
+7. Record the result as `OUTCOME_UNKNOWN` when the producer receives a timeout.
+8. Remove the toxic in a cleanup path.
+9. Read the topic independently and export the normal record-integrity evidence bundle.
+
+The current runner uses a 5-second producer request timeout and a 20-second downstream response delay. The runner checks that the delay is greater than the request timeout.
+
+The expected Lab result is one confirmed write preserved, one unknown outcome found in readback, zero missing confirmed writes, and verifier status `INCONCLUSIVE`. This is the correct result: Kafka stored the record, but the producer did not receive the acknowledgement.
+
+The runner provides one execution per unique run ID and topic. The Stage 3.6 timing-sensitive acceptance requirement still needs at least five completed repetitions after a dry run. Do not mark RG-06 complete until repeated runs pass and Product evaluates the exported bundle without converting the unknown outcome to a positive integrity verdict or a data-loss claim.
+
 ---
 
 ## 6. Additional scenarios for a later expansion

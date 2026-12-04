@@ -33,13 +33,24 @@ final class WorkloadProducer {
             throw new IllegalArgumentException("intervalMs must be between 0 and 60000");
         }
 
+        String producerAcks = run.manifest().path("producerAcks").asText("");
+        boolean producerIdempotence = run.manifest().path("producerIdempotence").asBoolean(false);
+        int producerRetries = run.manifest().path("producerRetries").asInt(-1);
+        if (!"all".equals(producerAcks) || producerRetries < 0) {
+            throw new IllegalArgumentException("Run manifest has unsupported or missing producer settings");
+        }
+        if (producerIdempotence && producerRetries == 0) {
+            throw new IllegalArgumentException(
+                    "enable.idempotence=true requires producerRetries greater than zero");
+        }
+
         Properties properties = new Properties();
         properties.put(ProducerConfig.BOOTSTRAP_SERVERS_CONFIG, run.bootstrapServers());
         properties.put(ProducerConfig.KEY_SERIALIZER_CLASS_CONFIG, StringSerializer.class.getName());
         properties.put(ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG, StringSerializer.class.getName());
-        properties.put(ProducerConfig.ACKS_CONFIG, "all");
-        properties.put(ProducerConfig.ENABLE_IDEMPOTENCE_CONFIG, "true");
-        properties.put(ProducerConfig.RETRIES_CONFIG, Integer.toString(Integer.MAX_VALUE));
+        properties.put(ProducerConfig.ACKS_CONFIG, producerAcks);
+        properties.put(ProducerConfig.ENABLE_IDEMPOTENCE_CONFIG, Boolean.toString(producerIdempotence));
+        properties.put(ProducerConfig.RETRIES_CONFIG, Integer.toString(producerRetries));
         properties.put(ProducerConfig.MAX_IN_FLIGHT_REQUESTS_PER_CONNECTION, "5");
         properties.put(ProducerConfig.DELIVERY_TIMEOUT_MS_CONFIG, "120000");
         properties.put(ProducerConfig.REQUEST_TIMEOUT_MS_CONFIG, "30000");

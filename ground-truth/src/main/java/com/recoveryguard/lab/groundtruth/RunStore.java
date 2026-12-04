@@ -25,6 +25,19 @@ final class RunStore {
     }
 
     Run create(String requestedRunId, String topic, String bootstrapServers, String description) throws IOException {
+        return create(requestedRunId, topic, bootstrapServers, description, true, Integer.MAX_VALUE);
+    }
+
+    Run create(
+            String requestedRunId,
+            String topic,
+            String bootstrapServers,
+            String description,
+            boolean producerIdempotence,
+            int producerRetries) throws IOException {
+        if (producerRetries < 0) {
+            throw new IllegalArgumentException("producerRetries must not be negative");
+        }
         String runId = requestedRunId == null || requestedRunId.isBlank()
                 ? UUID.randomUUID().toString()
                 : requestedRunId;
@@ -54,7 +67,8 @@ final class RunStore {
         manifest.put("bootstrapServers", bootstrapServers);
         manifest.put("kafkaClientVersion", "4.4.0");
         manifest.put("producerAcks", "all");
-        manifest.put("producerIdempotence", true);
+        manifest.put("producerIdempotence", producerIdempotence);
+        manifest.put("producerRetries", producerRetries);
         manifest.put("description", description == null ? "" : description);
 
         Path manifestPath = runDirectory.resolve("manifest.json");
