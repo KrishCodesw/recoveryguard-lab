@@ -1,6 +1,6 @@
 # Stage 3.6 — Controlled Failure Scenario Specification
 
-**Status:** Draft for review  
+**Status:** Active experiment specification; execution status recorded in Section 11  
 **Date:** 2026-11-27  
 **Scope:** Task 3.6.1 only. This document defines the experiments. It does not implement failure injection or change RecoveryGuard product behavior.
 
@@ -578,16 +578,33 @@ The initial leader was broker 3. The failure injector stopped broker 3. Kafka el
 
 This is one valid run for one configuration. It does not satisfy the repeated-run acceptance requirement for the complete Stage 3.6 scenario set. Earlier runs with reused topics were contaminated by records from prior runs and are not valid data-loss evidence. Do not use them as successful or failed recovery measurements.
 
+### Scenario implementation status
+
+| Scenario | Lab implementation | Validated evidence | Current acceptance |
+|---|---|---|---|
+| RG-00 | Leader failure injector and independent ledger/verifier | One clean 10,000-record run (`rg-00-run-004`) | Open: requires 3 clean repetitions |
+| RG-01 | Sustained-load follower outage runner; avoids stopping the active KRaft controller | One standalone run with 100,000 confirmed and preserved writes; zero missing writes or mismatches | Open: requires 3 clean repetitions and a passing Product integration run |
+| RG-02 | Not implemented | None | Open |
+| RG-03 | Not implemented; separate-storage and Strimzi profiles required | None | Open |
+| RG-04 | Not implemented; dedicated-controller profile required | None | Open |
+| RG-05 | Not implemented; ELR capability and state preflight required | None | Open |
+| RG-06 | Acknowledgement-uncertainty runner using Toxiproxy | Five isolated Lab repetitions passed; Product verdict path has passed an earlier integration | Open: inspect and retain the full artifact set, then rerun on current `main` |
+| RG-07 | Not implemented; real AZ test requires separate failure domains | None | Open |
+| RG-08 | Not implemented as a dedicated observation-gap experiment | None | Open |
+| RG-09 | Not implemented; transactional producer and `read_committed` verifier required | None | Open |
+
+The three-broker Compose topology cannot isolate controller-only quorum loss, independent data-disk failure, real PVC replacement, or real availability-zone loss. Do not claim those scenarios are complete by simulating them in the current topology.
+
 ### Completed Lab capabilities
 
-- The independent ground-truth recorder is implemented.
-- The RG-00 active leader failure injector is implemented.
-- The record verifier checks confirmed writes against the external ledger.
-- Product Observer integration is exercised by the product repository workflow using a pinned Lab revision.
+- The independent ground-truth recorder and record verifier are implemented.
+- RG-00 and RG-06 runners are implemented.
+- RG-01 runner is implemented. Its follower selection excludes the active KRaft controller, and it records diagnostics if the expected ISR transition is not observed.
+- Product Observer integration uses a pinned Lab revision and separate record evidence.
 
 ### Remaining experiment work
 
-RG-01 through RG-06 and the advanced profiles remain separate work items unless a run record in this repository proves their completion. The controller-only, separate-storage, Kubernetes/Strimzi, and real availability-zone profiles are not represented by the current Compose topology.
+RG-00 and RG-01 need their required repeated runs. RG-01 Product integration must pass. RG-06 needs current-main artifact review and a fresh Product integration result. RG-02 through RG-05 and RG-07 through RG-09 need separate design and implementation. The controller-only, separate-storage, Kubernetes/Strimzi, and real availability-zone profiles require infrastructure beyond the current Compose topology.
 
 ## 12. Change and approval gates
 
