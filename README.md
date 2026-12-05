@@ -6,7 +6,7 @@ RecoveryGuard Lab is the controlled engineering environment used to test Kafka r
 
 The Lab contains the Kafka cluster definition, test workloads, failure-injection procedures, ground-truth recorder, and record verifier. It is not part of the RecoveryGuard product runtime.
 
-> **Environment status:** The repository contains a three-broker Apache Kafka 4.4.0 KRaft test cluster and an independent ground-truth recorder. RG-00, an active partition-leader failure scenario, has completed a valid 10,000-record verification run. RG-06 implementation is under validation; do not mark it complete until the Lab verifier and Product evidence evaluation meet its acceptance criteria. Other scenarios remain research and implementation work unless a run record states otherwise.
+> **Environment status:** The repository contains a three-broker Apache Kafka 4.4.0 KRaft test cluster and an independent ground-truth recorder. RG-00 has one valid 10,000-record run. RG-01 has one valid 100,000-record standalone run; its Product integration needs a passing end-to-end run. RG-06 has five isolated Lab repetitions and Product evaluation logic. Repetition and Product integration acceptance remain open. RG-02 through RG-05 and RG-07 through RG-09 are not complete.
 
 ## 1. Lab responsibilities
 
