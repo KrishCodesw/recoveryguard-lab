@@ -49,6 +49,11 @@ jobs:
       - name: Validate runner syntax
         run: bash -n scripts/rg-02-reassignment-second-failure.sh
 
+      - name: Prepare writable evidence directory
+        run: |
+          mkdir -p runs
+          chmod 0777 runs
+
       - name: Start dedicated controllers and broker-only nodes
         run: docker compose -p "$RG02_COMPOSE_PROJECT" -f docker-compose.rg02.yml up -d --wait --wait-timeout 300
 
