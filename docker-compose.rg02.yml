@@ -109,7 +109,7 @@ services:
       rg02-controller-3:
         condition: service_healthy
     healthcheck:
-      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 >/dev/null 2>&1"]
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server rg02-broker-101:19092 >/dev/null 2>&1"]
       interval: 5s
       timeout: 5s
       retries: 30
@@ -153,7 +153,7 @@ services:
       rg02-controller-3:
         condition: service_healthy
     healthcheck:
-      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 >/dev/null 2>&1"]
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server rg02-broker-102:19092 >/dev/null 2>&1"]
       interval: 5s
       timeout: 5s
       retries: 30
@@ -197,7 +197,7 @@ services:
       rg02-controller-3:
         condition: service_healthy
     healthcheck:
-      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 >/dev/null 2>&1"]
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server rg02-broker-103:19092 >/dev/null 2>&1"]
       interval: 5s
       timeout: 5s
       retries: 30
@@ -241,7 +241,7 @@ services:
       rg02-controller-3:
         condition: service_healthy
     healthcheck:
-      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 >/dev/null 2>&1"]
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server rg02-broker-104:19092 >/dev/null 2>&1"]
       interval: 5s
       timeout: 5s
       retries: 30
@@ -285,7 +285,7 @@ services:
       rg02-controller-3:
         condition: service_healthy
     healthcheck:
-      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 >/dev/null 2>&1"]
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server rg02-broker-105:19092 >/dev/null 2>&1"]
       interval: 5s
       timeout: 5s
       retries: 30
@@ -329,7 +329,7 @@ services:
       rg02-controller-3:
         condition: service_healthy
     healthcheck:
-      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 >/dev/null 2>&1"]
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server rg02-broker-106:19092 >/dev/null 2>&1"]
       interval: 5s
       timeout: 5s
       retries: 30
