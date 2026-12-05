@@ -289,11 +289,11 @@ The required evidence is:
 Run the experiment with a unique topic and run ID. The default CI profile uses a 5 ms producer interval, 750 ms minimum outage hold, and 100 ms monitor interval:
 
 ```bash
-RG08_RECORD_COUNT=15000 \\
-RG08_INTERVAL_MS=5 \\
-RG08_OBSERVATION_INTERVAL_MS=30000 \\
-RG08_MONITOR_INTERVAL_MS=100 \\
-RG08_OUTAGE_HOLD_MS=750 \\
+RG08_RECORD_COUNT=15000 \
+RG08_INTERVAL_MS=5 \
+RG08_OBSERVATION_INTERVAL_MS=30000 \
+RG08_MONITOR_INTERVAL_MS=100 \
+RG08_OUTAGE_HOLD_MS=750 \
   bash scripts/rg-08-observation-gap.sh rg08-run-001 rg08-topic-001 /tmp/rg08-output
 ```
 
