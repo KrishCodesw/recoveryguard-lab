@@ -556,55 +556,94 @@ Stage 3.6 is complete only when:
 
 ## 11. Execution status and validated baseline
 
-### RG-00 run record: `rg-00-run-004`
+The following results are from GitHub Actions on 2026-12-05. All three scenarios used the three-node combined broker/controller KRaft Compose profile with Apache Kafka `apache/kafka:4.4.0`. These results apply only to this profile and the recorded workload.
 
-One clean RG-00 run completed with a PASS result. The run used the three-broker combined KRaft profile, Kafka image `apache/kafka:4.4.0`, one partition, replication factor 3, and `min.insync.replicas=2`.
+### RG-00 — abrupt partition-leader failure
 
-| Measurement | Result |
-|---|---:|
-| Confirmed writes | 10,000 |
-| Preserved writes | 10,000 |
-| Missing confirmed writes | 0 |
-| Payload mismatches | 0 |
-| Location mismatches | 0 |
-| Duplicate record IDs | 0 |
-| Unknown outcomes | 0 |
-| Unresolved intents | 0 |
-| Contradictory producer outcomes | 0 |
-| Untracked records | 0 |
-| Verifier status | `PASS` |
+The current Lab run `47515998490` completed three isolated repetitions. Each repetition used a unique topic and run ID, started a 10,000-record producer workload, waited until the independent ledger recorded at least 100 confirmed writes, killed the active partition leader, observed a replacement leader, restarted the failed broker, and waited for ISR=3.
 
-The initial leader was broker 3. The failure injector stopped broker 3. Kafka elected broker 1. Broker 3 restarted and the ISR returned to brokers 1, 2, and 3.
+| Measurement | Repetition 1 | Repetition 2 | Repetition 3 | Total |
+|---|---:|---:|---:|---:|
+| Confirmed writes | 10,000 | 10,000 | 10,000 | 30,000 |
+| Preserved writes | 10,000 | 10,000 | 10,000 | 30,000 |
+| Missing confirmed writes | 0 | 0 | 0 | 0 |
+| Payload mismatches | 0 | 0 | 0 | 0 |
+| Location mismatches | 0 | 0 | 0 | 0 |
+| Duplicate record IDs | 0 | 0 | 0 | 0 |
+| Unknown outcomes | 0 | 0 | 0 | 0 |
+| Contradictory outcomes | 0 | 0 | 0 | 0 |
+| Untracked records | 0 | 0 | 0 | 0 |
+| Verifier status | `PASS` | `PASS` | `PASS` | — |
 
-This is one valid run for one configuration. It does not satisfy the repeated-run acceptance requirement for the complete Stage 3.6 scenario set. Earlier runs with reused topics were contaminated by records from prior runs and are not valid data-loss evidence. Do not use them as successful or failed recovery measurements.
+The workflow retained three manifests, three append-only event ledgers, producer logs, failure-injector logs, verifier reports, and evidence bundles. The artifact is `rg00-evidence-47515998490-1`.
+
+### RG-01 — sustained writes during follower outage and recovery
+
+The current Lab run `47515998505` completed three isolated repetitions. Each repetition used a unique topic and run ID, selected a follower that was neither the active partition leader nor the active KRaft controller, waited for at least 100 confirmed writes, stopped the follower, confirmed the leader remained available and ISR fell from three members to two, then restarted the follower while writes continued.
+
+| Measurement | Repetition 1 | Repetition 2 | Repetition 3 | Total |
+|---|---:|---:|---:|---:|
+| Confirmed writes | 10,000 | 10,000 | 10,000 | 30,000 |
+| Preserved writes | 10,000 | 10,000 | 10,000 | 30,000 |
+| Missing confirmed writes | 0 | 0 | 0 | 0 |
+| Payload mismatches | 0 | 0 | 0 | 0 |
+| Location mismatches | 0 | 0 | 0 | 0 |
+| Duplicate record IDs | 0 | 0 | 0 | 0 |
+| Unknown outcomes | 0 | 0 | 0 | 0 |
+| Unresolved intents | 0 | 0 | 0 | 0 |
+| Contradictory outcomes | 0 | 0 | 0 | 0 |
+| Rejected outcomes found in readback | 0 | 0 | 0 | 0 |
+| Untracked records | 0 | 0 | 0 | 0 |
+| Verifier status | `PASS` | `PASS` | `PASS` | — |
+
+The workflow retained three manifests, event ledgers, producer logs, verifier reports, and evidence bundles. The artifact is `rg01-evidence-47515998505-1`. The CI workload is 10,000 records with a 5 ms producer interval. It is not a high-throughput benchmark. The current Lab does not record all throughput percentiles, CPU, disk, network, and replication-lag measurements required for a performance study.
+
+### RG-06 — producer acknowledgement uncertainty
+
+The current Lab run `47515998412` completed five isolated repetitions through Toxiproxy. Each run had one producer-confirmed warm-up write and one record whose broker-side acceptance was not acknowledged to the producer.
+
+| Measurement | Each repetition | Total over 5 runs |
+|---|---:|---:|
+| Confirmed writes | 1 | 5 |
+| Preserved confirmed writes | 1 | 5 |
+| Missing confirmed writes | 0 | 0 |
+| Unknown outcomes found in readback | 1 | 5 |
+| Unknown outcomes missing | 0 | 0 |
+| Contradictory outcomes | 0 | 0 |
+| Verifier status | `INCONCLUSIVE` | `INCONCLUSIVE` |
+
+`INCONCLUSIVE` is the expected result. The Lab must not claim that the unknown record was acknowledged or lost. The five-run artifact is `rg06-evidence-47515998412-1`.
+
+### Product integration status
+
+Product integration run `47516029415` passed on Product commit `f9bf67b1`. It validated one RG-00 failure, one RG-01 follower outage, and one RG-06 unknown-acknowledgement case. Product reported metadata recovery separately from record integrity. For RG-06, Product reported `RECOVERY_VALIDATED` with data integrity `INCONCLUSIVE`.
+
+A later Product change adds evaluation of all five RG-06 Lab repetitions. Its integration run is still in progress at the time of this document update. Do not treat the five-run Product check as complete until that workflow passes.
 
 ### Scenario implementation status
 
-| Scenario | Lab implementation | Validated evidence | Current acceptance |
+| Scenario | Lab implementation | Validated evidence | Current status |
 |---|---|---|---|
-| RG-00 | Leader failure injector and independent ledger/verifier | One clean 10,000-record run (`rg-00-run-004`) | Open: requires 3 clean repetitions |
-| RG-01 | Sustained-load follower outage runner; avoids stopping the active KRaft controller | One standalone run with 100,000 confirmed and preserved writes; zero missing writes or mismatches | Open: requires 3 clean repetitions and a passing Product integration run |
-| RG-02 | Not implemented | None | Open |
-| RG-03 | Not implemented; separate-storage and Strimzi profiles required | None | Open |
-| RG-04 | Not implemented; dedicated-controller profile required | None | Open |
-| RG-05 | Not implemented; ELR capability and state preflight required | None | Open |
-| RG-06 | Acknowledgement-uncertainty runner using Toxiproxy | Five isolated Lab repetitions passed; Product verdict path has passed an earlier integration | Open: inspect and retain the full artifact set, then rerun on current `main` |
-| RG-07 | Not implemented; real AZ test requires separate failure domains | None | Open |
-| RG-08 | Not implemented as a dedicated observation-gap experiment | None | Open |
-| RG-09 | Not implemented; transactional producer and `read_committed` verifier required | None | Open |
+| RG-00 | Leader failure runner and independent ledger/verifier | Three clean 10,000-record repetitions; 30,000/30,000 confirmed writes preserved | Lab acceptance passed |
+| RG-01 | Sustained-load follower outage runner with Admin API controller preflight | Three clean 10,000-record repetitions; 30,000/30,000 confirmed writes preserved | Lab acceptance passed; Product integration passed for one run |
+| RG-02 | Not implemented | None | Open; requires a six-broker reassignment profile |
+| RG-03 | Not implemented | None | Open; requires separate data storage and real disk/volume failure |
+| RG-04 | Not implemented | None | Open; requires at least three dedicated controllers and three brokers |
+| RG-05 | Not implemented | None | Open; requires actual ELR state and eligibility evidence |
+| RG-06 | Toxiproxy acknowledgement-uncertainty runner | Five Lab repetitions; five confirmed writes preserved and five unknown outcomes found | Lab acceptance passed; five-run Product integration is pending |
+| RG-07 | Not implemented | None | Open; a real availability-zone claim requires separate failure domains |
+| RG-08 | Not implemented as a dedicated experiment | None | Open; needs controlled collection gaps and uncertainty checks |
+| RG-09 | Not implemented | None | Open; needs transactional producer, coordinator failure, and `read_committed` verification |
 
-The three-broker Compose topology cannot isolate controller-only quorum loss, independent data-disk failure, real PVC replacement, or real availability-zone loss. Do not claim those scenarios are complete by simulating them in the current topology.
+The current Compose topology has three combined broker/controller nodes and temporary broker storage. It cannot prove dedicated-controller quorum failure, independent data-disk failure or PVC replacement, or a real availability-zone failure. Do not report a local container stop or metadata label as a real storage or AZ failure.
 
-### Completed Lab capabilities
+### Product and Lab boundaries
 
-- The independent ground-truth recorder and record verifier are implemented.
-- RG-00 and RG-06 runners are implemented.
-- RG-01 runner is implemented. Its follower selection excludes the active KRaft controller, and it records diagnostics if the expected ISR transition is not observed.
-- Product Observer integration uses a pinned Lab revision and separate record evidence.
-
-### Remaining experiment work
-
-RG-00 and RG-01 need their required repeated runs. RG-01 Product integration must pass. RG-06 needs current-main artifact review and a fresh Product integration result. RG-02 through RG-05 and RG-07 through RG-09 need separate design and implementation. The controller-only, separate-storage, Kubernetes/Strimzi, and real availability-zone profiles require infrastructure beyond the current Compose topology.
+- Lab owns producer workloads, failure injection, the independent ledger, readback, and ground-truth verdict.
+- Product collects Kafka metadata through Admin APIs and evaluates supplied evidence.
+- Product does not read Kafka records to prove record integrity.
+- The product must not depend on Lab code or build artifacts.
+- Lab status is not a Product release claim. Product release readiness remains open.
 
 ## 12. Change and approval gates
 
