@@ -26,6 +26,9 @@ jobs:
       - name: Check out source
         uses: actions/checkout@v4
 
+      - name: Validate RG-01 runner shell syntax
+        run: bash -n scripts/rg-01-sustained-load.sh
+
       - name: Check Docker Compose
         run: docker compose version
 

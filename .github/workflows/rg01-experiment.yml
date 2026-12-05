@@ -1,0 +1,93 @@
+name: RG-01 sustained-load recovery
+
+on:
+  push:
+    branches:
+      - feat/experiment-validation
+    paths:
+      - "scripts/rg-01-sustained-load.sh"
+      - "ground-truth/**"
+      - "docker-compose.yml"
+      - ".github/workflows/rg01-experiment.yml"
+  pull_request:
+    paths:
+      - "scripts/rg-01-sustained-load.sh"
+      - "ground-truth/**"
+      - "docker-compose.yml"
+      - ".github/workflows/rg01-experiment.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rg01-experiment-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rg01:
+    name: Follower recovery during sustained writes
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      RG01_RUN_ID: ci-rg01-${{ github.run_id }}-${{ github.run_attempt }}
+      RG01_TOPIC: recoveryguard-rg01-${{ github.run_id }}-${{ github.run_attempt }}
+      RG01_OUTPUT: /tmp/recoveryguard-rg01
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: maven
+          cache-dependency-path: ground-truth/pom.xml
+
+      - name: Start the Kafka cluster
+        run: docker compose up -d --wait --wait-timeout 240
+
+      - name: Build and test ground-truth recorder
+        run: mvn --batch-mode --no-transfer-progress -f ground-truth/pom.xml clean verify
+
+      - name: Create isolated RG-01 topic
+        run: |
+          docker compose exec -T kafka-1 /opt/kafka/bin/kafka-topics.sh \
+            --bootstrap-server kafka-1:19092 \
+            --create --topic "$RG01_TOPIC" \
+            --partitions 1 --replication-factor 3 \
+            --config min.insync.replicas=2 \
+            --config cleanup.policy=delete \
+            --config retention.ms=3600000
+
+      - name: Create independent run manifest
+        run: |
+          java -jar ground-truth/target/ground-truth-0.1.0-SNAPSHOT.jar create \
+            --output-dir "$RG01_OUTPUT" \
+            --run-id "$RG01_RUN_ID" \
+            --topic "$RG01_TOPIC" \
+            --bootstrap-servers localhost:29092 \
+            --description "RG-01 sustained workload during follower recovery"
+
+      - name: Run RG-01 failure and recovery experiment
+        run: |
+          bash scripts/rg-01-sustained-load.sh \
+            "$RG01_RUN_ID" "$RG01_TOPIC" "$RG01_OUTPUT"
+
+      - name: Preserve RG-01 evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: rg01-evidence-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ env.RG01_OUTPUT }}
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Show Kafka logs on failure
+        if: failure()
+        run: docker compose logs --no-color
+
+      - name: Stop the Kafka cluster
+        if: always()
+        run: docker compose down --volumes --remove-orphans

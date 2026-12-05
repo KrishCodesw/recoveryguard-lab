@@ -206,7 +206,44 @@ java -jar ground-truth/target/ground-truth-0.1.0-SNAPSHOT.jar verify \
 
 Keep the manifest, ledger, producer log, verifier report, Kafka configuration, and relevant container logs with the experiment record.
 
-## 6.1 RG-06: producer acknowledgement uncertainty
+## 6.1 RG-01: sustained load during follower recovery
+
+RG-01 uses the current three-broker profile. It stops one follower while a bounded producer workload continues, restarts the follower, waits for ISR restoration, and verifies the full confirmed-write ledger.
+
+Use a new topic and run ID. Create the topic and run as shown in Sections 4 and 5. Use a producer count and interval that keep the workload active during the fault and recovery window.
+
+```bash
+docker compose up -d --wait --wait-timeout 240
+mvn --batch-mode --no-transfer-progress -f ground-truth/pom.xml clean verify
+
+docker compose exec -T kafka-1 /opt/kafka/bin/kafka-topics.sh \
+  --bootstrap-server kafka-1:19092 \
+  --create --topic rg01-run-001 --partitions 1 --replication-factor 3 \
+  --config min.insync.replicas=2 --config cleanup.policy=delete \
+  --config retention.ms=86400000
+
+java -jar ground-truth/target/ground-truth-0.1.0-SNAPSHOT.jar create \
+  --output-dir runs --run-id rg01-run-001 --topic rg01-run-001 \
+  --bootstrap-servers localhost:29092 --description "RG-01 sustained load during follower recovery"
+
+bash scripts/rg-01-sustained-load.sh rg01-run-001 rg01-run-001
+```
+
+The runner requires all three replicas to be in the ISR before the test. It selects a follower, waits for at least 100 confirmed writes, stops that follower, checks that the leader remains available and the ISR shrinks to two, then restarts the follower while the workload continues. It verifies confirmed writes after the producer completes.
+
+Configuration is controlled by environment variables:
+
+| Variable | Default | Purpose |
+|---|---:|---|
+| `RG01_RECORD_COUNT` | 100000 | Total bounded workload |
+| `RG01_PAYLOAD_BYTES` | 256 | Payload size |
+| `RG01_INTERVAL_MS` | 1 | Delay between sends |
+| `RG01_FAULT_HOLD_SECONDS` | 10 | Minimum follower outage |
+| `RG01_TIMEOUT_SECONDS` | 180 | Recovery and startup timeout |
+
+The runner is an initial implementation. It does not establish a host-specific high-load level or a measured baseline by itself. Record host capacity, baseline throughput, latency percentiles, CPU, memory, disk, and network data before making a performance claim. Do not mark RG-01 complete until at least three clean repetitions pass and the measurements are preserved.
+
+## 6.2 RG-06: producer acknowledgement uncertainty
 
 RG-06 tests a real request/response uncertainty case. The test client connects through a dedicated Kafka `FAULT` listener. Kafka advertises a separate proxy endpoint for each broker. Toxiproxy delays only downstream traffic (`broker -> producer`) on the proxy for the current partition leader. The request path (`producer -> broker`) remains available.
 
