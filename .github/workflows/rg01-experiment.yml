@@ -3,9 +3,11 @@ name: RG-01 sustained-load recovery
 on:
   push:
     branches:
-      - feat/experiment-validation
+      - main
     paths:
       - "scripts/rg-01-sustained-load.sh"
+      - "scripts/rg-00-leader-failure.sh"
+      - "scripts/rg-06-ack-uncertainty.sh"
       - "ground-truth/**"
       - "docker-compose.yml"
       - ".github/workflows/rg01-experiment.yml"
