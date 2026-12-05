@@ -42,6 +42,14 @@ class GroundTruthCliTest {
     }
 
     @Test
+    void controllerIdCommandRequiresBootstrapServersBeforeConnectingToKafka() {
+        IllegalArgumentException exception = assertThrows(IllegalArgumentException.class,
+                () -> GroundTruthCli.execute(new String[]{"controller-id"}));
+
+        assertTrue(exception.getMessage().contains("--bootstrap-servers"));
+    }
+
+    @Test
     void rejectsIncompatibleSavedProducerSettingsBeforeConnectingToKafka() throws Exception {
         RunStore.Run run = new RunStore(temporaryDirectory)
                 .create("invalid-producer-profile", "test-topic", "localhost:29092", "",

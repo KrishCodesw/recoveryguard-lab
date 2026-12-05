@@ -13,6 +13,7 @@ PAYLOAD_BYTES="${RG01_PAYLOAD_BYTES:-256}"
 INTERVAL_MS="${RG01_INTERVAL_MS:-1}"
 FAULT_HOLD_SECONDS="${RG01_FAULT_HOLD_SECONDS:-10}"
 TIMEOUT_SECONDS="${RG01_TIMEOUT_SECONDS:-180}"
+BOOTSTRAP_SERVERS="${RG01_BOOTSTRAP_SERVERS:-localhost:29092,localhost:39092,localhost:49092}"
 FAILURE_ID="rg-01-${RUN_ID}-follower-stop"
 RUN_DIR="$OUTPUT_DIR/$RUN_ID"
 MANIFEST="$RUN_DIR/manifest.json"
@@ -121,25 +122,17 @@ read_partition() {
 
 service_for_broker() {
   case "$1" in
-    1) printf '%s\\n' kafka-1 ;;
-    2) printf '%s\\n' kafka-2 ;;
-    3) printf '%s\\n' kafka-3 ;;
+    1) printf '%s\n' kafka-1 ;;
+    2) printf '%s\n' kafka-2 ;;
+    3) printf '%s\n' kafka-3 ;;
     *) return 1 ;;
   esac
 }
 
 controller_id() {
-  local service output
-  while IFS= read -r service; do
-    [[ -n "$service" ]] || continue
-    if output="$(timeout --signal=TERM 10s docker compose exec -T "$service" \\
-      /opt/kafka/bin/kafka-metadata-quorum.sh --bootstrap-server "$service:19092" \\
-      describe --status 2>&1)"; then
-      awk '/LeaderId:/ { print $2; found=1; exit } END { if (!found) exit 1 }' <<< "$output"
-      return $?
-    fi
-  done < <(docker compose ps --status running --services)
-  return 1
+  timeout --signal=TERM 12s java -jar "$JAR_PATH" controller-id \
+    --bootstrap-servers "$BOOTSTRAP_SERVERS" \
+    --timeout-ms 10000
 }
 
 isr_count() {
@@ -235,12 +228,9 @@ if [[ "$outage_confirmed" -ne 1 ]]; then
   docker compose ps -a >&2 || true
   echo "Topic description from available brokers:" >&2
   partition_state >&2 || true
-  echo "KRaft quorum status:" >&2
-  for service in $(docker compose ps --status running --services); do
-    timeout --signal=TERM 10s docker compose exec -T "$service" \\
-      /opt/kafka/bin/kafka-metadata-quorum.sh --bootstrap-server "$service:19092" \\
-      describe --status >&2 && break || true
-  done
+  echo "KRaft controller ID via Kafka Admin API:" >&2
+  timeout --signal=TERM 12s java -jar "$JAR_PATH" controller-id \
+    --bootstrap-servers "$BOOTSTRAP_SERVERS" --timeout-ms 10000 >&2 || true
   exit 1
 fi
 echo "Confirmed follower outage state: $state"

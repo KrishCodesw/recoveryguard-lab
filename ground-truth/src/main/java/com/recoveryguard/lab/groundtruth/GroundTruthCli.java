@@ -1,8 +1,14 @@
 package com.recoveryguard.lab.groundtruth;
 
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import org.apache.kafka.clients.admin.Admin;
+import org.apache.kafka.clients.admin.AdminClientConfig;
+import org.apache.kafka.common.Node;
 
 import java.nio.file.Path;
+import java.time.Duration;
+import java.util.Properties;
+import java.util.concurrent.TimeUnit;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
@@ -37,6 +43,30 @@ public final class GroundTruthCli {
         RunStore runStore = new RunStore(outputDirectory);
 
         switch (command) {
+            case "controller-id" -> {
+                require(options, "bootstrap-servers");
+                int timeoutMs = parsePositiveInt(
+                        options.getOrDefault("timeout-ms", "10000"), "timeout-ms");
+                Properties properties = new Properties();
+                properties.put(AdminClientConfig.BOOTSTRAP_SERVERS_CONFIG,
+                        options.get("bootstrap-servers"));
+                properties.put(AdminClientConfig.CLIENT_ID_CONFIG,
+                        "recoveryguard-lab-controller-preflight");
+                properties.put(AdminClientConfig.REQUEST_TIMEOUT_MS_CONFIG,
+                        Integer.toString(timeoutMs));
+                properties.put(AdminClientConfig.DEFAULT_API_TIMEOUT_MS_CONFIG,
+                        Integer.toString(timeoutMs));
+                try (Admin admin = Admin.create(properties)) {
+                    Node controller = admin.describeCluster().controller()
+                            .get(timeoutMs, TimeUnit.MILLISECONDS);
+                    if (controller == null) {
+                        throw new IllegalStateException(
+                                "Kafka did not return an active controller");
+                    }
+                    System.out.println(controller.id());
+                }
+                return 0;
+            }
             case "create" -> {
                 require(options, "topic", "bootstrap-servers");
                 boolean producerIdempotence = parseBoolean(
@@ -169,6 +199,7 @@ public final class GroundTruthCli {
 
     private static void validateOptions(String command, Map<String, String> options) {
         Map<String, java.util.Set<String>> supported = Map.of(
+                "controller-id", java.util.Set.of("bootstrap-servers", "timeout-ms"),
                 "create", java.util.Set.of("topic", "bootstrap-servers", "output-dir", "run-id", "description",
                         "producer-idempotence", "producer-retries"),
                 "produce", java.util.Set.of("run-id", "count", "output-dir", "payload-bytes", "interval-ms"),
@@ -271,6 +302,7 @@ public final class GroundTruthCli {
                 RecoveryGuard Lab Ground Truth
 
                 Commands:
+                  controller-id --bootstrap-servers HOSTS [--timeout-ms N]
                   create --topic TOPIC --bootstrap-servers HOSTS [--output-dir DIR]
                          [--run-id ID] [--description TEXT] [--producer-idempotence true|false]
                          [--producer-retries N]
