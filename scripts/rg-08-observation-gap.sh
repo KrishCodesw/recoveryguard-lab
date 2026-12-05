@@ -70,7 +70,7 @@ read_state(){
   IFS='|' read -r leader_value replicas_value isr_value <<< "$raw"
   replicas_value="$(tr ',' '\n' <<< "$replicas_value" | sort -n | paste -sd, -)"
   isr_value="$(tr ',' '\n' <<< "$isr_value" | sort -n | paste -sd, -)"
-  printf '%s %s %s\\n' "$leader_value" "$replicas_value" "$isr_value"
+  printf '%s %s %s\n' "$leader_value" "$replicas_value" "$isr_value"
 }
 isr_count(){ awk -F, '{if($1=="")print 0;else print NF}' <<< "$1"; }
 record_state(){
