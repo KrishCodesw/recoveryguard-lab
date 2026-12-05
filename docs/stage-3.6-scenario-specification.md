@@ -556,7 +556,7 @@ Stage 3.6 is complete only when:
 
 ## 11. Execution status and validated baseline
 
-The following results are from GitHub Actions on 2026-12-05. All three scenarios used the three-node combined broker/controller KRaft Compose profile with Apache Kafka `apache/kafka:4.4.0`. These results apply only to this profile and the recorded workload.
+The following results are from GitHub Actions on 2026-12-05. RG-00, RG-01, RG-06, and RG-08 used the three-node combined broker/controller KRaft Compose profile with Apache Kafka `apache/kafka:4.4.0`. These results apply only to this profile and the recorded workloads.
 
 ### RG-00 — abrupt partition-leader failure
 
@@ -614,11 +614,30 @@ The current Lab run `47515998412` completed five isolated repetitions through To
 
 `INCONCLUSIVE` is the expected result. The Lab must not claim that the unknown record was acknowledged or lost. The five-run artifact is `rg06-evidence-47515998412-1`.
 
+### RG-08 — follower outage inside a sparse observation gap
+
+The Lab run [47519668838](https://github.com/KrishCodesw/recoveryguard-lab/actions/runs/47519668838) completed five isolated repetitions. Each run used a unique run ID and topic. The runner selected a follower that was neither the partition leader nor the active KRaft controller. It kept the producer active, stopped the follower for a controlled short outage, and restarted it. A 100 ms Lab monitor observed ISR=2 and then ISR=3. The sparse endpoint states, 30 seconds apart, were equal.
+
+| Measurement | Each repetition | Total over 5 runs |
+|---|---:|---:|
+| Confirmed writes | 15,000 | 75,000 |
+| Preserved confirmed writes | 15,000 | 75,000 |
+| Missing confirmed writes | 0 | 0 |
+| Payload mismatches | 0 | 0 |
+| Location mismatches | 0 | 0 |
+| Duplicate record IDs | 0 | 0 |
+| Unknown outcomes | 0 | 0 |
+| Unresolved intents | 0 | 0 |
+| Contradictory outcomes | 0 | 0 |
+| Verifier status | `PASS` | `PASS` |
+
+The artifact `rg08-evidence-47519668838-1` contains five manifests, event ledgers, high-frequency observation files, sparse endpoint observations, producer logs, scenario reports, and independent verification bundles. Each verifier report has `scanComplete=true` and preserves all 15,000 confirmed writes. The Lab experiment passed. It does not, by itself, prove that Product correctly reports the observation gap.
+
 ### Product integration status
 
-Product integration run `47516029415` passed on Product commit `f9bf67b1`. It validated one RG-00 failure, one RG-01 follower outage, and one RG-06 unknown-acknowledgement case. Product reported metadata recovery separately from record integrity. For RG-06, Product reported `RECOVERY_VALIDATED` with data integrity `INCONCLUSIVE`.
+Product integration run `47519218656` passed the Product unit tests, all five RG-06 evidence evaluations, and one RG-01 follower-recovery check. Each RG-06 Product evaluation returned data-integrity `INCONCLUSIVE`, matching the Lab ground truth. The overall workflow failed later in the RG-08 section. The Product report contained leader changes for older RG-00, RG-01, and RG-06 topics that were still present in the shared test cluster. The Product observer correctly reported those cluster-wide changes; the RG-08 test had not isolated its observation window.
 
-A later Product change adds evaluation of all five RG-06 Lab repetitions. Its integration run is still in progress at the time of this document update. Do not treat the five-run Product check as complete until that workflow passes.
+The Product test runner now removes earlier scenario topics before RG-08 and removes each RG-08 topic after its comparison. Topic cleanup is checked and fails closed. Product CI passes on commit `8e1c41e0`. The updated integration workflow is run `47520078793` and was queued when this document was updated. Do not mark Product RG-08 integration complete until that run passes.
 
 ### Scenario implementation status
 
@@ -632,7 +651,7 @@ A later Product change adds evaluation of all five RG-06 Lab repetitions. Its in
 | RG-05 | Not implemented | None | Open; requires actual ELR state and eligibility evidence |
 | RG-06 | Toxiproxy acknowledgement-uncertainty runner | Five Lab repetitions; five confirmed writes preserved and five unknown outcomes found | Lab acceptance passed; five-run Product integration is pending |
 | RG-07 | Not implemented | None | Open; a real availability-zone claim requires separate failure domains |
-| RG-08 | Not implemented as a dedicated experiment | None | Open; needs controlled collection gaps and uncertainty checks |
+| RG-08 | Short follower-outage and observation-gap runner | Five isolated runs; 75,000/75,000 confirmed writes preserved; high-frequency monitor observed ISR 3→2→3 while sparse endpoints matched | Lab acceptance passed; Product integration pending |
 | RG-09 | Not implemented | None | Open; needs transactional producer, coordinator failure, and `read_committed` verification |
 
 The current Compose topology has three combined broker/controller nodes and temporary broker storage. It cannot prove dedicated-controller quorum failure, independent data-disk failure or PVC replacement, or a real availability-zone failure. Do not report a local container stop or metadata label as a real storage or AZ failure.
