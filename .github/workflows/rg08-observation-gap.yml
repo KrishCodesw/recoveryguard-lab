@@ -60,12 +60,11 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p "$RG08_OUTPUT/runs" "$RG08_OUTPUT/reports"
+          mkdir -p "$RG08_OUTPUT/runs" "$RG08_OUTPUT/reports" "$RG08_OUTPUT/logs"
           for attempt in 1 2 3 4 5; do
             run_id="ci-rg08-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${attempt}"
             topic="recoveryguard-rg08-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${attempt}"
-            run_dir="$RG08_OUTPUT/runs/$run_id"
-            mkdir -p "$run_dir"
+            run_log="$RG08_OUTPUT/logs/$run_id-runner.log"
             echo "=== RG-08 repetition ${attempt}/5 ==="
 
             docker compose exec -T kafka-1 /opt/kafka/bin/kafka-topics.sh \
@@ -88,7 +87,7 @@ jobs:
             RG08_MONITOR_INTERVAL_MS=100 \
             RG08_OUTAGE_HOLD_MS=750 \
               bash scripts/rg-08-observation-gap.sh "$run_id" "$topic" "$RG08_OUTPUT/runs" \
-              > "$run_dir/runner.log" 2>&1
+              > "$run_log" 2>&1
 
             scenario="$RG08_OUTPUT/runs/$run_id/scenario.json"
             report="$RG08_OUTPUT/runs/reports/$run_id-verification.json"
