@@ -62,10 +62,15 @@ topic_description(){
   return 1
 }
 read_state(){
-  topic_description | awk '/Partition:/ {
+  local raw leader_value replicas_value isr_value
+  raw="$(topic_description | awk '/Partition:/ {
     for(i=1;i<=NF;i++){if($i=="Leader:")l=$(i+1);if($i=="Replicas:")r=$(i+1);if($i=="Isr:")s=$(i+1)}
     n++
-  } END {if(n!=1||l==""||r==""||s=="")exit 1;print l,r,s}'
+  } END {if(n!=1||l==""||r==""||s=="")exit 1;print l "|" r "|" s}')" || return 1
+  IFS='|' read -r leader_value replicas_value isr_value <<< "$raw"
+  replicas_value="$(tr ',' '\n' <<< "$replicas_value" | sort -n | paste -sd, -)"
+  isr_value="$(tr ',' '\n' <<< "$isr_value" | sort -n | paste -sd, -)"
+  printf '%s %s %s\\n' "$leader_value" "$replicas_value" "$isr_value"
 }
 isr_count(){ awk -F, '{if($1=="")print 0;else print NF}' <<< "$1"; }
 record_state(){
