@@ -12,6 +12,7 @@ HOLD_MS="${RG08_OUTAGE_HOLD_MS:-750}"
 MONITOR_MS="${RG08_MONITOR_INTERVAL_MS:-100}"
 TIMEOUT="${RG08_TIMEOUT_SECONDS:-90}"
 BOOTSTRAP="${RG08_BOOTSTRAP_SERVERS:-localhost:29092,localhost:39092,localhost:49092}"
+CAPTURE_DB="${RG08_CAPTURE_DB:-}"
 FAILURE_ID="rg-08-${RUN_ID}-short-outage"
 DIR="$OUT/$RUN_ID"
 MANIFEST="$DIR/manifest.json"
@@ -98,6 +99,29 @@ while ((SECONDS<deadline)); do
   sleep 0.2
 done
 ((SECONDS<deadline)) || { echo "100 confirmed writes not reached" >&2; exit 1; }
+
+# Product integration supplies its active SQLite file. Do not inject the
+# fault until the Product has committed its first metadata observation.
+if [[ -n "$CAPTURE_DB" ]]; then
+  deadline=$((SECONDS+30))
+  while ((SECONDS<deadline)); do
+    if python3 - "$CAPTURE_DB" <<'PY' >/dev/null 2>&1
+import sqlite3, sys
+db = sqlite3.connect(sys.argv[1], timeout=1)
+try:
+    row = db.execute("SELECT COUNT(*) FROM observations").fetchone()
+    raise SystemExit(0 if row and row[0] >= 1 else 1)
+finally:
+    db.close()
+PY
+    then
+      echo "Product baseline observation is committed."
+      break
+    fi
+    sleep 0.2
+  done
+  ((SECONDS<deadline)) || { echo "Product baseline observation was not committed." >&2; exit 1; }
+fi
 
 before="$(read_state)"
 record_state "$SPARSE" before "$before"
