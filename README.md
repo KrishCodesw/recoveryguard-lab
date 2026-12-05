@@ -6,7 +6,7 @@ RecoveryGuard Lab is the controlled engineering environment used to test Kafka r
 
 The Lab contains the Kafka cluster definition, test workloads, failure-injection procedures, ground-truth recorder, and record verifier. It is not part of the RecoveryGuard product runtime.
 
-> **Environment status (2026-12-05):** RG-00 and RG-01 each pass three isolated repetitions on Apache Kafka 4.4.0. Each run preserved all 10,000 confirmed writes. RG-06 passes five Lab repetitions with the expected `INCONCLUSIVE` result for one unknown acknowledgement. The evidence artifacts are retained in GitHub Actions. Product integration passed for one RG-00, RG-01, and RG-06 run. A five-repetition RG-06 Product check is in progress. RG-02 through RG-05 and RG-07 through RG-09 are not implemented.
+> **Environment status (2026-12-05):** RG-00 and RG-01 each pass three isolated repetitions. RG-06 passes five Lab repetitions. RG-08 passes five isolated Lab repetitions with 15,000 confirmed and preserved writes per run. All four tests use Apache Kafka 4.4.0 on the combined three-node profile. Product integration has passed RG-00, one RG-01 run, and all five RG-06 evaluations. The latest Product integration run is queued to validate RG-08. RG-02 through RG-05, RG-07, and RG-09 remain open.
 
 ## 1. Lab responsibilities
 
@@ -29,10 +29,12 @@ The Lab contains the Kafka cluster definition, test workloads, failure-injection
 | `scripts/rg-00-leader-failure.sh` | RG-00 active leader failure injection; waits for confirmed writes before the fault |
 | `scripts/rg-01-sustained-load.sh` | RG-01 sustained writes during a non-leader, non-controller follower outage |
 | `scripts/rg-06-ack-uncertainty.sh` | RG-06 producer acknowledgement uncertainty experiment |
+| `scripts/rg-08-observation-gap.sh` | RG-08 short follower outage between sparse metadata observations |
 | `docs/stage-3.6-scenario-specification.md` | Scenario catalogue, evidence requirements, and experiment plan |
 | `.github/workflows/rg00-experiment.yml` | Three isolated RG-00 leader-failure repetitions |
 | `.github/workflows/rg01-experiment.yml` | Three isolated RG-01 follower-recovery repetitions |
 | `.github/workflows/lab-smoke.yml` | Cluster smoke, record verification, and five RG-06 repetitions |
+| `.github/workflows/rg08-observation-gap.yml` | Five isolated RG-08 repetitions with retained evidence |
 | `.github/workflows/` | Lab build and scenario CI |
 
 Run outputs belong in local `runs/` and `reports/` directories. Do not commit broker data, generated records, credentials, or run output.
@@ -272,6 +274,31 @@ bash scripts/rg-06-ack-uncertainty.sh rg06-run-001 rg06-topic-001 /tmp/rg06-outp
 
 The script writes the manifest and ledger under `<output-root>/runs/<run-id>/`. It writes the verification report and evidence bundle under `<output-root>/reports/`. Keep all run output for review. Do not reuse the topic or run ID.
 
+## 6.3 RG-08: short outage between sparse observations
+
+RG-08 checks an observation gap. The Lab starts a sustained producer workload. It selects a follower that is not the partition leader or active KRaft controller. It stops that follower for a short period, then restarts it. A Lab monitor samples the ISR every 100 ms. The sparse endpoint state is recorded before and after the outage with a 30-second interval.
+
+The required evidence is:
+
+- sparse before and after states are equal;
+- the high-frequency monitor observes ISR changing from three replicas to two and back to three;
+- the producer completes 15,000 confirmed writes;
+- the independent verifier preserves all confirmed writes; and
+- missing writes, payload mismatches, location mismatches, duplicates, unresolved outcomes, and contradictions are zero.
+
+Run the experiment with a unique topic and run ID. The default CI profile uses a 5 ms producer interval, 750 ms minimum outage hold, and 100 ms monitor interval:
+
+```bash
+RG08_RECORD_COUNT=15000 \\
+RG08_INTERVAL_MS=5 \\
+RG08_OBSERVATION_INTERVAL_MS=30000 \\
+RG08_MONITOR_INTERVAL_MS=100 \\
+RG08_OUTAGE_HOLD_MS=750 \\
+  bash scripts/rg-08-observation-gap.sh rg08-run-001 rg08-topic-001 /tmp/rg08-output
+```
+
+The runner records the fault timeline, high-frequency states, sparse states, producer ledger, independent readback, and verification report. It does not claim that RecoveryGuard observed the missing intermediate transition. The Lab-only workflow passed five clean repetitions in run [47519668838](https://github.com/KrishCodesw/recoveryguard-lab/actions/runs/47519668838). The retained artifact is `rg08-evidence-47519668838-1`. Each repetition preserved 15,000 of 15,000 confirmed writes with zero record mismatches. Product integration is a separate check and remains pending.
+
 ## 7. Record verifier results
 
 The verifier reads the topic from the beginning using manual partition assignment. It does not join a consumer group or commit offsets. It compares confirmed writes by record ID, payload hash, partition, and offset. It also reports unknown outcomes, duplicates, and records that are not in the ledger.
@@ -304,7 +331,7 @@ The recorder synchronizes evidence files and their containing directory before i
 
 ## 10. CI
 
-The Lab workflows build and test the ground-truth module and run the three-broker Kafka smoke and record-verification tests. CI uses isolated topics and run identifiers. CI results validate only the test paths that the workflow executes.
+The Lab workflows build and test the ground-truth module. They run the Kafka smoke test, three RG-00 repetitions, three RG-01 repetitions, five RG-06 acknowledgement-uncertainty repetitions, and five RG-08 observation-gap repetitions. Each run uses unique topics and run IDs. CI results validate only the test paths that each workflow executes.
 
 ## 11. Experiment records
 
@@ -330,4 +357,4 @@ Do not compare runs when their relevant configuration differs without recording 
 - [Experiment record template](docs/experiment-record-template.md)
 - [Stage 3.6 scenario specification](docs/stage-3.6-scenario-specification.md)
 
-The scenario specification records the experiment catalogue, evidence gaps, execution order, acceptance criteria, and current validated RG-00, RG-01, and RG-06 results.
+The scenario specification records the experiment catalogue, evidence gaps, execution order, acceptance criteria, and current validated RG-00, RG-01, RG-06, and RG-08 Lab results.
