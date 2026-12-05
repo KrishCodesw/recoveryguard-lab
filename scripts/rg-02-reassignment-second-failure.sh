@@ -40,8 +40,16 @@ JAR_PATH="$(to_java_path "$JAR")"
 OUTPUT_JAVA="$(to_java_path "$OUTPUT_DIR")"
 REPORT_JAVA="$(to_java_path "$REPORT")"
 BUNDLE_JAVA="$(to_java_path "$BUNDLE")"
-mkdir -p "$RUN_DIR" "$(dirname "$REPORT")"
-[[ ! -e "$MANIFEST" && ! -e "$LEDGER" ]] || { echo "Run output already exists." >&2; exit 2; }
+mkdir -p "$OUTPUT_DIR" "$(dirname "$REPORT")"
+[[ ! -e "$RUN_DIR" ]] || { echo "Run output already exists: $RUN_DIR" >&2; exit 2; }
+
+# The ground-truth recorder creates the run directory with CREATE_NEW.
+java -jar "$JAR_PATH" create --output-dir "$OUTPUT_JAVA" --run-id "$RUN_ID" \
+  --topic "$TOPIC" --bootstrap-servers "$EXTERNAL" \
+  --description "RG-02 real replica reassignment with throttling and a second broker failure." \
+  > "$OUTPUT_DIR/reports/$RUN_ID-create.json"
+mv "$OUTPUT_DIR/reports/$RUN_ID-create.json" "$RUN_DIR/run-create.json"
+jq -e --arg id "$RUN_ID" --arg topic "$TOPIC" '.runId==$id and .topic==$topic' "$MANIFEST" >/dev/null
 
 dc() { docker compose --project-name "$PROJECT" -f docker-compose.rg02.yml "$@"; }
 admin() {
@@ -119,11 +127,6 @@ echo "Creating the RF=3 test topic with six partitions."
 admin kafka-topics.sh --create --topic "$TOPIC" --partitions 6 --replication-factor 3 \
   --config min.insync.replicas=2 --config cleanup.policy=delete --config retention.ms=3600000 \
   > "$RUN_DIR/topic-create.log"
-java -jar "$JAR_PATH" create --output-dir "$OUTPUT_JAVA" --run-id "$RUN_ID" \
-  --topic "$TOPIC" --bootstrap-servers "$EXTERNAL" \
-  --description "RG-02 real replica reassignment with throttling and a second broker failure." \
-  > "$RUN_DIR/run-create.json"
-jq -e --arg id "$RUN_ID" --arg topic "$TOPIC" '.runId==$id and .topic==$topic' "$MANIFEST" >/dev/null
 
 java -jar "$JAR_PATH" produce --output-dir "$OUTPUT_JAVA" --run-id "$RUN_ID" \
   --count "$COUNT" --payload-bytes "$PAYLOAD_BYTES" --interval-ms "$INTERVAL_MS" \
