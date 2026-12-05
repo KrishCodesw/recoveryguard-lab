@@ -26,8 +26,11 @@ jobs:
       - name: Check out source
         uses: actions/checkout@v4
 
-      - name: Validate RG-01 runner shell syntax
-        run: bash -n scripts/rg-01-sustained-load.sh
+      - name: Validate experiment runner shell syntax
+        run: |
+          bash -n scripts/rg-00-leader-failure.sh
+          bash -n scripts/rg-01-sustained-load.sh
+          bash -n scripts/rg-06-ack-uncertainty.sh
 
       - name: Check Docker Compose
         run: docker compose version
@@ -179,7 +182,7 @@ jobs:
         with:
           name: rg06-evidence-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ env.RG06_OUTPUT_ROOT }}
-          if-no-files-found: warn
+          if-no-files-found: error
           retention-days: 14
 
       - name: Show Kafka and Toxiproxy logs on failure

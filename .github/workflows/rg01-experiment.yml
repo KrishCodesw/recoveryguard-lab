@@ -82,7 +82,7 @@ jobs:
         with:
           name: rg01-evidence-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ env.RG01_OUTPUT }}
-          if-no-files-found: warn
+          if-no-files-found: error
           retention-days: 14
 
       - name: Show Kafka logs on failure

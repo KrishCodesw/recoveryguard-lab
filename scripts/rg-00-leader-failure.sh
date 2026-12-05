@@ -170,13 +170,32 @@ failed_service="$(service_for_broker "$leader")" || {
 }
 
 echo "Partition leader: broker $leader ($failed_service)"
+echo "Waiting for at least 100 durable confirmed writes before the fault..."
+deadline=$((SECONDS + TIMEOUT_SECONDS))
+confirmed_before_failure=0
+while (( SECONDS < deadline )); do
+  confirmed_before_failure="$(jq -s '[.[] | select(.eventType == "ACK_CONFIRMED")] | length' "$OUTPUT_DIR/$RUN_ID/events.jsonl" 2>/dev/null || echo 0)"
+  if [[ "$confirmed_before_failure" =~ ^[0-9]+$ ]] && (( confirmed_before_failure >= 100 )); then
+    break
+  fi
+  if [[ "${RG00_PRODUCER_PID:-}" =~ ^[1-9][0-9]*$ ]] && ! kill -0 "$RG00_PRODUCER_PID" 2>/dev/null; then
+    echo "Producer process ended before 100 confirmed writes were recorded." >&2
+    exit 1
+  fi
+  sleep 1
+done
+if (( confirmed_before_failure < 100 )); then
+  echo "Timed out before the workload reached 100 confirmed writes." >&2
+  exit 1
+fi
+echo "Confirmed writes before fault: $confirmed_before_failure"
 echo "Recording failure start..."
 ground_truth failure-start \
   --run-id "$RUN_ID" \
   --failure-id "$FAILURE_ID" \
   --target "$failed_service" \
   --action container-kill \
-  --details "SIGKILL the active partition leader during the producer workload"
+  --details "SIGKILL active leader broker $leader; replicas=$replicas; ISR=$isr; confirmed writes before fault=$confirmed_before_failure"
 failure_started=1
 
 echo "Killing active leader..."
@@ -231,7 +250,7 @@ ground_truth failure-end \
   --run-id "$RUN_ID" \
   --failure-id "$FAILURE_ID" \
   --result completed \
-  --details "Replacement leader elected; original broker restarted; ISR returned to three replicas"
+  --details "Replacement leader=$new_leader; original broker=$leader restarted; final ISR=$current_isr"
 failure_ended=1
 
 echo "RG-00 failure injection completed."

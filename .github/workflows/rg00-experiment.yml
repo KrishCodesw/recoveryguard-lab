@@ -1,0 +1,165 @@
+name: RG-00 leader failure baseline
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "scripts/rg-00-leader-failure.sh"
+      - "ground-truth/**"
+      - "docker-compose.yml"
+      - ".github/workflows/rg00-experiment.yml"
+  pull_request:
+    paths:
+      - "scripts/rg-00-leader-failure.sh"
+      - "ground-truth/**"
+      - "docker-compose.yml"
+      - ".github/workflows/rg00-experiment.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rg00-experiment-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  rg00:
+    name: Active leader failure with independent record verification
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      RG00_OUTPUT: /tmp/recoveryguard-rg00
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: maven
+          cache-dependency-path: ground-truth/pom.xml
+
+      - name: Prepare evidence directory
+        run: mkdir -p "$RG00_OUTPUT"
+
+      - name: Start the Kafka cluster
+        run: docker compose up -d --wait --wait-timeout 240
+
+      - name: Build and test ground-truth recorder
+        run: mvn --batch-mode --no-transfer-progress -f ground-truth/pom.xml clean verify
+
+      - name: Run three isolated RG-00 repetitions
+        shell: bash
+        run: |
+          set -euo pipefail
+          producer_pid=""
+          cleanup() {
+            local status=$?
+            if [[ -n "$producer_pid" ]] && kill -0 "$producer_pid" 2>/dev/null; then
+              kill "$producer_pid" 2>/dev/null || true
+              wait "$producer_pid" 2>/dev/null || true
+            fi
+            exit "$status"
+          }
+          trap cleanup EXIT
+
+          for attempt in 1 2 3; do
+            run_id="ci-rg00-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${attempt}"
+            topic="recoveryguard-rg00-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${attempt}"
+            run_dir="$RG00_OUTPUT/runs/$run_id"
+            report="$RG00_OUTPUT/reports/$run_id-verification.json"
+            bundle="$RG00_OUTPUT/reports/$run_id-evidence.json"
+            mkdir -p "$RG00_OUTPUT/runs" "$RG00_OUTPUT/reports"
+            echo "=== RG-00 repetition ${attempt}/3 ==="
+
+            docker compose exec -T kafka-1 /opt/kafka/bin/kafka-topics.sh \
+              --bootstrap-server kafka-1:19092 \
+              --create --topic "$topic" \
+              --partitions 1 --replication-factor 3 \
+              --config min.insync.replicas=2 \
+              --config cleanup.policy=delete \
+              --config retention.ms=3600000
+
+            java -jar ground-truth/target/ground-truth-0.1.0-SNAPSHOT.jar create \
+              --output-dir "$RG00_OUTPUT/runs" \
+              --run-id "$run_id" \
+              --topic "$topic" \
+              --bootstrap-servers localhost:29092 \
+              --description "RG-00 active leader failure baseline, repetition ${attempt}"
+
+            java -jar ground-truth/target/ground-truth-0.1.0-SNAPSHOT.jar produce \
+              --output-dir "$RG00_OUTPUT/runs" \
+              --run-id "$run_id" \
+              --count 10000 \
+              --payload-bytes 512 \
+              --interval-ms 1 > "$run_dir/producer.log" 2>&1 &
+            producer_pid=$!
+
+            failure_status=0
+            RG00_PRODUCER_PID="$producer_pid" \
+              bash scripts/rg-00-leader-failure.sh "$run_id" "$topic" "$RG00_OUTPUT/runs" \
+              > "$run_dir/failure-injector.log" 2>&1 || failure_status=$?
+
+            producer_status=0
+            wait "$producer_pid" || producer_status=$?
+            producer_pid=""
+
+            if [[ "$failure_status" -ne 0 || "$producer_status" -ne 0 ]]; then
+              echo "RG-00 failure status=$failure_status producer status=$producer_status" >&2
+              cat "$run_dir/failure-injector.log" >&2
+              cat "$run_dir/producer.log" >&2
+              exit 1
+            fi
+
+            java -jar ground-truth/target/ground-truth-0.1.0-SNAPSHOT.jar verify \
+              --output-dir "$RG00_OUTPUT/runs" \
+              --run-id "$run_id" \
+              --report "$report" \
+              --evidence-bundle "$bundle" \
+              --timeout-ms 120000
+
+            jq -e '
+              .status == "PASS"
+              and .scanComplete == true
+              and .confirmedWrites == 10000
+              and .preservedWrites == 10000
+              and .missingConfirmedWrites == 0
+              and .payloadMismatches == 0
+              and .locationMismatches == 0
+              and .duplicateRecordIds == 0
+              and .contradictoryProducerOutcomes == 0
+            ' "$report" >/dev/null
+
+            jq -e '
+              .schemaVersion == 1
+              and .runId == "'"${run_id}"'"
+              and .producerAcknowledgements.complete == true
+              and .postRecoveryReadback.complete == true
+              and .producerAcknowledgements.sourceId != .postRecoveryReadback.sourceId
+              and ([.producerAcknowledgements.outcomes[] | select(.outcome == "ACKNOWLEDGED")] | length) == 10000
+              and ([.postRecoveryReadback.records[]] | length) == 10000
+            ' "$bundle" >/dev/null
+            echo "RG-00 repetition ${attempt}/3 PASS; evidence: $bundle"
+          done
+
+      - name: Preserve all RG-00 evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: rg00-evidence-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ env.RG00_OUTPUT }}
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Show Kafka logs on failure
+        if: failure()
+        run: docker compose logs --no-color
+
+      - name: Stop the Kafka cluster
+        if: always()
+        run: docker compose down --volumes --remove-orphans
