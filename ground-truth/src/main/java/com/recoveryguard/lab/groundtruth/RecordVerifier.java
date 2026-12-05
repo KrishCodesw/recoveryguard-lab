@@ -50,7 +50,6 @@ final class RecordVerifier {
         Map<String, JsonNode> confirmedAcks = new HashMap<>();
         Set<String> unknownOutcomes = new HashSet<>();
         Set<String> failedOutcomes = new HashSet<>();
-        int contradictoryOutcomes = 0;
 
         for (JsonNode event : events) {
             String id = event.path("recordId").asText("");
@@ -71,9 +70,7 @@ final class RecordVerifier {
                     if (id.isBlank()) {
                         throw new IOException("ACK_CONFIRMED has no recordId");
                     }
-                    if (confirmedAcks.putIfAbsent(id, event) != null) {
-                        contradictoryOutcomes++;
-                    }
+                    confirmedAcks.putIfAbsent(id, event);
                 }
                 case "OUTCOME_UNKNOWN" -> {
                     if (id.isBlank()) {
@@ -119,6 +116,8 @@ final class RecordVerifier {
                 throw new IOException("SEND_ERROR has no matching SEND_INTENT: " + id);
             }
         }
+
+        int contradictoryOutcomes = countContradictoryProducerOutcomes(events);
 
         Map<String, List<ObservedRecord>> observedById = scanTopic(run, timeoutMs);
         boolean scanComplete = observedById != null;
@@ -190,8 +189,7 @@ final class RecordVerifier {
         }
 
         for (String id : unknownOutcomes) {
-            if (confirmedAcks.containsKey(id)) {
-                contradictoryOutcomes++;
+            if (confirmedAcks.containsKey(id) || failedOutcomes.contains(id)) {
                 continue;
             }
             List<ObservedRecord> actual = observedById.getOrDefault(id, List.of());
@@ -204,6 +202,8 @@ final class RecordVerifier {
                 unknownFoundCount++;
             }
         }
+
+        int rejectedRecordFoundCount = countReadbackMatchesRejectedOutcome(failedOutcomes, observedById);
 
         for (String id : intentHashes.keySet()) {
             if (!confirmedAcks.containsKey(id)
@@ -232,9 +232,9 @@ final class RecordVerifier {
             status = "INCOMPLETE";
         } else if (missingCount > 0 || payloadMismatchCount > 0
                 || locationMismatchCount > 0 || duplicateRecordIdCount > 0
-                || contradictoryOutcomes > 0 || untrackedRecordCount > 0) {
+                || rejectedRecordFoundCount > 0 || untrackedRecordCount > 0) {
             status = "INTEGRITY_FAILURE";
-        } else if (unknownFoundCount > 0 || unknownMissingCount > 0
+        } else if (contradictoryOutcomes > 0 || unknownFoundCount > 0 || unknownMissingCount > 0
                 || unresolvedIntentFoundCount > 0 || unresolvedIntentMissingCount > 0) {
             status = "INCONCLUSIVE";
         } else if (confirmedCount == 0) {
@@ -261,6 +261,7 @@ final class RecordVerifier {
         report.put("unresolvedIntentsFound", scanComplete ? unresolvedIntentFoundCount : 0);
         report.put("unresolvedIntentsMissing", scanComplete ? unresolvedIntentMissingCount : 0);
         report.put("contradictoryProducerOutcomes", contradictoryOutcomes);
+        report.put("rejectedOutcomesFoundInReadback", scanComplete ? rejectedRecordFoundCount : 0);
         report.put("untrackedRecords", scanComplete ? untrackedRecordCount : 0);
         report.put("consumerGroupJoined", false);
         report.put("offsetsCommitted", false);
@@ -539,6 +540,30 @@ final class RecordVerifier {
             }
         }
         return recordsById;
+    }
+
+    static int countContradictoryProducerOutcomes(List<JsonNode> events) {
+        Map<String, Integer> outcomeCounts = new HashMap<>();
+        for (JsonNode event : events) {
+            String type = event.path("eventType").asText();
+            if (type.equals("ACK_CONFIRMED")
+                    || type.equals("OUTCOME_UNKNOWN")
+                    || type.equals("SEND_ERROR")) {
+                String recordId = event.path("recordId").asText();
+                if (!recordId.isBlank()) {
+                    outcomeCounts.merge(recordId, 1, Integer::sum);
+                }
+            }
+        }
+        return (int) outcomeCounts.values().stream().filter(count -> count > 1).count();
+    }
+
+    static int countReadbackMatchesRejectedOutcome(
+            Set<String> failedOutcomes,
+            Map<String, List<ObservedRecord>> observedById) {
+        return (int) failedOutcomes.stream()
+                .filter(recordId -> !observedById.getOrDefault(recordId, List.of()).isEmpty())
+                .count();
     }
 
     static boolean isBeforeCapturedEndOffset(

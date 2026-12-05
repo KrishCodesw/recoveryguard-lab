@@ -14,7 +14,6 @@ import java.util.Map;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -141,6 +140,33 @@ class RecordVerifierTest {
                 true);
 
         assertEquals("UNKNOWN", outcome(bundle, RECORD_ID).path("outcome").asText());
+    }
+
+    @Test
+    void countsAnyRepeatedOrConflictingProducerOutcomeAsUncertain() {
+        ObjectNode ack = event("ACK_CONFIRMED", RECORD_ID);
+        ObjectNode unknown = event("OUTCOME_UNKNOWN", RECORD_ID);
+        ObjectNode failure = event("SEND_ERROR", RECORD_ID);
+
+        assertEquals(1, RecordVerifier.countContradictoryProducerOutcomes(
+                List.of(ack, failure)));
+        assertEquals(1, RecordVerifier.countContradictoryProducerOutcomes(
+                List.of(unknown, failure)));
+        assertEquals(1, RecordVerifier.countContradictoryProducerOutcomes(
+                List.of(ack, ack.deepCopy())));
+        assertEquals(0, RecordVerifier.countContradictoryProducerOutcomes(
+                List.of(ack)));
+    }
+
+    @Test
+    void readbackOfRejectedSendIsCountedAsContradiction() {
+        Map<String, List<RecordVerifier.ObservedRecord>> observed = Map.of(
+                RECORD_ID, List.of(observed(RECORD_ID, "orders", 0, 7L)));
+
+        assertEquals(1, RecordVerifier.countReadbackMatchesRejectedOutcome(
+                Set.of(RECORD_ID), observed));
+        assertEquals(0, RecordVerifier.countReadbackMatchesRejectedOutcome(
+                Set.of("other-record"), observed));
     }
 
     @Test
