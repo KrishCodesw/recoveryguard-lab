@@ -1,0 +1,258 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+RUN_ID="$1"
+TOPIC="$2"
+OUTPUT_DIR="$3"
+PROJECT="${RG02_COMPOSE_PROJECT:-recoveryguard-rg02}"
+JAR="ground-truth/target/ground-truth-0.1.0-SNAPSHOT.jar"
+COUNT="${RG02_RECORD_COUNT:-10000}"
+PAYLOAD_BYTES="${RG02_PAYLOAD_BYTES:-1024}"
+INTERVAL_MS="${RG02_INTERVAL_MS:-10}"
+THROTTLE_BPS="${RG02_THROTTLE_BYTES_PER_SECOND:-262144}"
+HOLD_SECONDS="${RG02_FAULT_HOLD_SECONDS:-8}"
+TIMEOUT_SECONDS="${RG02_TIMEOUT_SECONDS:-300}"
+BROKERS='[101,102,103,104,105,106]'
+INTERNAL="rg02-broker-101:19092,rg02-broker-102:19092,rg02-broker-103:19092,rg02-broker-104:19092,rg02-broker-105:19092,rg02-broker-106:19092"
+EXTERNAL="localhost:29101,localhost:29102,localhost:29103,localhost:29104,localhost:29105,localhost:29106"
+RUN_DIR="$OUTPUT_DIR/$RUN_ID"
+CONTAINER_RUN_DIR="/var/lib/recoveryguard-lab/$RUN_DIR"
+MANIFEST="$RUN_DIR/manifest.json"
+LEDGER="$RUN_DIR/events.jsonl"
+REPORT="$OUTPUT_DIR/reports/$RUN_ID-verification.json"
+BUNDLE="$OUTPUT_DIR/reports/$RUN_ID-evidence.json"
+FAILURE_ID="rg-02-$RUN_ID-second-broker-failure"
+
+[[ -n "$RUN_ID" && -n "$TOPIC" && -n "$OUTPUT_DIR" ]] || { echo "RUN_ID, TOPIC and OUTPUT_DIR are required." >&2; exit 2; }
+[[ "$RUN_ID" =~ ^[A-Za-z0-9._-]{1,80}$ && "$TOPIC" =~ ^[A-Za-z0-9._-]{1,249}$ ]] || { echo "Invalid run ID or topic." >&2; exit 2; }
+case "$OUTPUT_DIR" in runs|runs/*) ;; *) echo "OUTPUT_DIR must be under runs/." >&2; exit 2 ;; esac
+for value in "$COUNT" "$PAYLOAD_BYTES" "$THROTTLE_BPS" "$HOLD_SECONDS" "$TIMEOUT_SECONDS"; do
+  [[ "$value" =~ ^[1-9][0-9]*$ ]] || { echo "Numeric settings must be positive integers." >&2; exit 2; }
+done
+[[ "$INTERVAL_MS" =~ ^[0-9]+$ ]] || exit 2
+command -v jq >/dev/null && command -v timeout >/dev/null || { echo "jq and GNU timeout are required." >&2; exit 2; }
+[[ -s "$JAR" ]] || { echo "Build the independent ground-truth JAR first." >&2; exit 2; }
+
+to_java_path() {
+  if command -v cygpath >/dev/null 2>&1; then cygpath -w "$1"; else printf '%s\n' "$1"; fi
+}
+JAR_PATH="$(to_java_path "$JAR")"
+OUTPUT_JAVA="$(to_java_path "$OUTPUT_DIR")"
+REPORT_JAVA="$(to_java_path "$REPORT")"
+BUNDLE_JAVA="$(to_java_path "$BUNDLE")"
+mkdir -p "$RUN_DIR" "$(dirname "$REPORT")"
+[[ ! -e "$MANIFEST" && ! -e "$LEDGER" ]] || { echo "Run output already exists." >&2; exit 2; }
+
+dc() { docker compose --project-name "$PROJECT" -f docker-compose.rg02.yml "$@"; }
+admin() {
+  local tool="$1"
+  shift
+  dc exec -T rg02-controller-1 "/opt/kafka/bin/$tool" --bootstrap-server "$INTERNAL" "$@"
+}
+quorum_status() {
+  dc exec -T rg02-controller-1 /opt/kafka/bin/kafka-metadata-quorum.sh \
+    --bootstrap-controller rg02-controller-1:9093 describe --status
+}
+topic_description() { admin kafka-topics.sh --describe --topic "$TOPIC"; }
+broker_service() {
+  case "$1" in 101|102|103|104|105|106) printf 'rg02-broker-%s\n' "$1" ;; *) return 1 ;; esac
+}
+parse_rows() {
+  awk '/Partition:/ && /Replicas:/ && /Isr:/ {
+    for(i=1;i<=NF;i++){if($i=="Partition:")p=$(i+1);if($i=="Replicas:")r=$(i+1);if($i=="Isr:")s=$(i+1)}
+    if(p~/^[0-9]+$/ && r!="" && s!="")print p "|" r "|" s
+  }'
+}
+assignment_json() {
+  printf '%s\n' "$1" | parse_rows | jq -Rn --arg topic "$TOPIC" '
+    [inputs|select(length>0)|split("|")|{topic:$topic,partition:(.[0]|tonumber),replicas:(.[1]|split(",")|map(tonumber))}]
+    | {version:1,partitions:sort_by(.partition)}'
+}
+state_json() {
+  printf '%s\n' "$1" | parse_rows | jq -Rn --arg topic "$TOPIC" '
+    [inputs|select(length>0)|split("|")|{topic:$topic,partition:(.[0]|tonumber),
+      replicas:(.[1]|split(",")|map(tonumber)),isr:(.[2]|split(",")|map(tonumber))}]
+    | sort_by(.partition)'
+}
+confirmed_count() { jq -s '[.[]|select(.eventType=="ACK_CONFIRMED")]|length' "$LEDGER"; }
+record_state() {
+  local phase="$1" list description now
+  list="$(admin kafka-reassign-partitions.sh --list)"
+  description="$(topic_description)"
+  now="$(date -u +%Y-%m-%dT%H:%M:%S.%3NZ)"
+  jq -cn --arg phase "$phase" --arg observedAt "$now" --arg reassignment "$list" --arg metadata "$description" \
+    '{phase:$phase,observedAt:$observedAt,reassignmentOutput:$reassignment,topicDescription:$metadata}' \
+    >> "$RUN_DIR/reassignment-timeline.jsonl"
+  printf '[%s] %s\n%s\n' "$now" "$phase" "$description" >> "$RUN_DIR/partition-state-timeline.log"
+}
+
+producer_pid=""
+failed_service=""
+stopped=0
+failure_started=0
+failure_ended=0
+cleanup() {
+  local status=$?
+  trap - EXIT
+  if [[ -n "$producer_pid" ]] && kill -0 "$producer_pid" 2>/dev/null; then
+    kill "$producer_pid" 2>/dev/null || true
+    wait "$producer_pid" 2>/dev/null || true
+  fi
+  if [[ "$stopped" -eq 1 && -n "$failed_service" ]]; then dc start "$failed_service" >/dev/null 2>&1 || true; fi
+  if [[ "$failure_started" -eq 1 && "$failure_ended" -eq 0 ]]; then
+    java -jar "$JAR_PATH" failure-end --output-dir "$OUTPUT_JAVA" --run-id "$RUN_ID" \
+      --failure-id "$FAILURE_ID" --result failed --details "RG-02 runner aborted before broker recovery." >/dev/null 2>&1 || true
+  fi
+  exit "$status"
+}
+trap cleanup EXIT
+
+echo "Checking the dedicated controller quorum and six broker-only nodes."
+quorum_status > "$RUN_DIR/controller-quorum-before.txt"
+for id in 101 102 103 104 105 106; do
+  service="$(broker_service "$id")"
+  dc exec -T "$service" /opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server "$service:19092" >/dev/null
+done
+dc ps -a > "$RUN_DIR/topology-before.txt"
+
+echo "Creating the RF=3 test topic with six partitions."
+admin kafka-topics.sh --create --topic "$TOPIC" --partitions 6 --replication-factor 3 \
+  --config min.insync.replicas=2 --config cleanup.policy=delete --config retention.ms=3600000 \
+  > "$RUN_DIR/topic-create.log"
+java -jar "$JAR_PATH" create --output-dir "$OUTPUT_JAVA" --run-id "$RUN_ID" \
+  --topic "$TOPIC" --bootstrap-servers "$EXTERNAL" \
+  --description "RG-02 real replica reassignment with throttling and a second broker failure." \
+  > "$RUN_DIR/run-create.json"
+jq -e --arg id "$RUN_ID" --arg topic "$TOPIC" '.runId==$id and .topic==$topic' "$MANIFEST" >/dev/null
+
+java -jar "$JAR_PATH" produce --output-dir "$OUTPUT_JAVA" --run-id "$RUN_ID" \
+  --count "$COUNT" --payload-bytes "$PAYLOAD_BYTES" --interval-ms "$INTERVAL_MS" \
+  > "$RUN_DIR/producer.log" 2>&1 &
+producer_pid=$!
+deadline=$((SECONDS+TIMEOUT_SECONDS))
+while (( SECONDS<deadline )); do
+  count="$(confirmed_count)"
+  if (( count>=100 )); then break; fi
+  kill -0 "$producer_pid" 2>/dev/null || { cat "$RUN_DIR/producer.log" >&2; exit 1; }
+  sleep 1
+done
+(( SECONDS<deadline )) || { echo "Producer did not reach 100 confirmed writes." >&2; exit 1; }
+
+initial="$(topic_description)"
+printf '%s\n' "$initial" > "$RUN_DIR/partition-state-before.txt"
+current="$(assignment_json "$initial")"
+jq -e '.partitions|length==6 and all(.[];(.replicas|length)==3)' <<< "$current" >/dev/null
+target="$(jq -c --arg topic "$TOPIC" --argjson brokers "$BROKERS" '
+  {version:1,partitions:[.partitions[] as $p
+    | {topic:$topic,partition:$p.partition,
+       replicas:[$brokers[] as $id|select(($p.replicas|index($id))==null)]}]}
+' <<< "$current")"
+jq -e '.partitions|length==6 and all(.[];(.replicas|length)==3)' <<< "$target" >/dev/null
+printf '%s\n' "$target" | jq . > "$RUN_DIR/target-reassignment.json"
+
+echo "Executing Kafka reassignment with throttle $THROTTLE_BPS bytes/second."
+admin kafka-reassign-partitions.sh --execute \
+  --reassignment-json-file "$CONTAINER_RUN_DIR/target-reassignment.json" --throttle "$THROTTLE_BPS" \
+  > "$RUN_DIR/reassignment-execute.log"
+
+active=0
+deadline=$((SECONDS+90))
+while (( SECONDS<deadline )); do
+  list="$(admin kafka-reassign-partitions.sh --list)"
+  printf '%s\n' "$list" >> "$RUN_DIR/reassignment-list.log"
+  if grep -Fq "$TOPIC" <<< "$list"; then active=1; break; fi
+  sleep 1
+done
+[[ "$active" -eq 1 ]] || { echo "Kafka did not report active reassignment for this topic." >&2; exit 1; }
+record_state "active-before-second-failure"
+
+failed_broker="$(jq -er '.partitions[0].replicas[0]' <<< "$current")"
+failed_service="$(broker_service "$failed_broker")"
+count_before="$(confirmed_count)"
+java -jar "$JAR_PATH" failure-start --output-dir "$OUTPUT_JAVA" --run-id "$RUN_ID" \
+  --failure-id "$FAILURE_ID" --target "$failed_service" --action container-kill \
+  --details "Stop one original replica broker while Kafka reports active reassignment." 
+failure_started=1
+stopped=1
+dc kill "$failed_service" > "$RUN_DIR/second-broker-failure.log"
+sleep 1
+list="$(admin kafka-reassign-partitions.sh --list)"
+printf '%s\n' "$list" > "$RUN_DIR/reassignment-list-during-failure.txt"
+grep -Fq "$TOPIC" <<< "$list" || { echo "Reassignment was not active during the second failure." >&2; exit 1; }
+record_state "second-broker-down"
+for sample in $(seq 1 "$HOLD_SECONDS"); do record_state "second-broker-down-$sample"; sleep 1; done
+count_during="$(confirmed_count)"
+writes_during=$((count_during-count_before))
+(( writes_during>0 )) || { echo "No confirmed writes occurred during the second broker failure." >&2; exit 1; }
+kill -0 "$producer_pid" 2>/dev/null || { echo "Producer was not active during the second failure." >&2; exit 1; }
+
+dc start "$failed_service" > "$RUN_DIR/second-broker-restart.log"
+stopped=0
+ready=0
+for attempt in $(seq 1 90); do
+  if dc exec -T "$failed_service" /opt/kafka/bin/kafka-broker-api-versions.sh \
+      --bootstrap-server "$failed_service:19092" >/dev/null 2>&1; then ready=1; break; fi
+  sleep 1
+done
+[[ "$ready" -eq 1 ]] || { echo "Failed broker did not return." >&2; exit 1; }
+java -jar "$JAR_PATH" failure-end --output-dir "$OUTPUT_JAVA" --run-id "$RUN_ID" \
+  --failure-id "$FAILURE_ID" --result completed --details "The failed broker returned while reassignment continued."
+failure_ended=1
+
+complete=0
+deadline=$((SECONDS+TIMEOUT_SECONDS))
+while (( SECONDS<deadline )); do
+  list="$(admin kafka-reassign-partitions.sh --list)"
+  record_state "reassignment-progress"
+  if ! grep -Fq "$TOPIC" <<< "$list"; then complete=1; break; fi
+  sleep 2
+done
+[[ "$complete" -eq 1 ]] || { echo "Reassignment did not complete before the timeout." >&2; exit 1; }
+
+admin kafka-reassign-partitions.sh --verify \
+  --reassignment-json-file "$CONTAINER_RUN_DIR/target-reassignment.json" > "$RUN_DIR/reassignment-verify.log"
+final_description="$(topic_description)"
+printf '%s\n' "$final_description" > "$RUN_DIR/partition-state-after.txt"
+final_assignment="$(assignment_json "$final_description")"
+target_sorted="$(jq -cS '.partitions|sort_by(.partition)' "$RUN_DIR/target-reassignment.json")"
+final_sorted="$(jq -cS '.partitions|sort_by(.partition)' <<< "$final_assignment")"
+[[ "$target_sorted" == "$final_sorted" ]] || { echo "Final replica placement differs from the requested target." >&2; exit 1; }
+final_state="$(state_json "$final_description")"
+jq -e 'length==6 and all(.[];(.replicas|length)==3 and (.isr|length)==3 and ((.replicas|sort)==(.isr|sort)))' \
+  <<< "$final_state" >/dev/null
+quorum_status > "$RUN_DIR/controller-quorum-after.txt"
+dc ps -a > "$RUN_DIR/topology-after.txt"
+
+wait "$producer_pid"
+producer_pid=""
+java -jar "$JAR_PATH" verify --output-dir "$OUTPUT_JAVA" --run-id "$RUN_ID" \
+  --report "$REPORT_JAVA" --evidence-bundle "$BUNDLE_JAVA" --timeout-ms 120000
+jq -e '.status=="PASS" and .scanComplete==true and .confirmedWrites>0
+  and .preservedWrites==.confirmedWrites and .missingConfirmedWrites==0
+  and .payloadMismatches==0 and .locationMismatches==0 and .duplicateRecordIds==0
+  and .unknownOutcomesFound==0 and .unresolvedIntentsFound==0
+  and .contradictoryProducerOutcomes==0' "$REPORT" >/dev/null
+
+jq -n --arg runId "$RUN_ID" --arg topic "$TOPIC" --arg failureService "$failed_service" \
+  --argjson failedBroker "$failed_broker" --argjson throttle "$THROTTLE_BPS" \
+  --argjson hold "$HOLD_SECONDS" --argjson countBefore "$count_before" \
+  --argjson countDuring "$count_during" --argjson writesDuring "$writes_during" \
+  --argjson target "$target" --argjson finalState "$final_state" --slurpfile report "$REPORT" \
+  '{
+    schemaVersion:1,scenarioId:"RG-02",runId:$runId,kafkaVersion:"4.4.0",topic:$topic,
+    topology:{controllers:["rg02-controller-1","rg02-controller-2","rg02-controller-3"],
+      brokers:[101,102,103,104,105,106],controllerAndBrokerRolesSeparated:true},
+    reassignment:{mechanism:"kafka-reassign-partitions.sh --execute",
+      throttleBytesPerSecond:$throttle,targetAssignment:$target,
+      activeBeforeSecondFailure:true,activeDuringSecondFailure:true,
+      finalAssignmentMatchesTarget:true,finalPartitionState:$finalState},
+    secondBrokerFailure:{brokerId:$failedBroker,service:$failureService,action:"docker compose kill",
+      holdSeconds:$hold,confirmedWritesBeforeFailure:$countBefore,
+      confirmedWritesAfterFailure:$countDuring,confirmedWritesDuringFailure:$writesDuring},
+    independentVerification:$report[0]
+  }' > "$RUN_DIR/scenario.json"
+(
+  cd "$RUN_DIR"
+  find . -type f ! -name evidence.sha256 -print0 | sort -z | xargs -0 sha256sum > evidence.sha256
+)
+echo "RG-02 PASS: real throttled reassignment recovered after a second broker failure."
