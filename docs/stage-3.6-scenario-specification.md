@@ -616,7 +616,7 @@ The current Lab run `47515998412` completed five isolated repetitions through To
 
 ### RG-08 — follower outage inside a sparse observation gap
 
-The Lab run [47519668838](https://github.com/KrishCodesw/recoveryguard-lab/actions/runs/47519668838) completed five isolated repetitions. Each run used a unique run ID and topic. The runner selected a follower that was neither the partition leader nor the active KRaft controller. It kept the producer active, stopped the follower for a controlled short outage, and restarted it. A 100 ms Lab monitor observed ISR=2 and then ISR=3. The sparse endpoint states, 30 seconds apart, were equal.
+The Lab run [47519668838](https://github.com/KrishCodesw/recoveryguard-lab/actions/runs/47519668838) completed five isolated repetitions. Each run used a unique run ID and topic. The runner selected a follower that was neither the partition leader nor the active KRaft controller. It kept the producer active, stopped the follower for a controlled short outage, and restarted it. A 100 ms Lab monitor observed ISR=2 and then ISR=3. The sparse endpoint states, 60 seconds apart, were equal.
 
 | Measurement | Each repetition | Total over 5 runs |
 |---|---:|---:|
