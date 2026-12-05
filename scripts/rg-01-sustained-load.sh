@@ -121,11 +121,25 @@ read_partition() {
 
 service_for_broker() {
   case "$1" in
-    1) printf '%s\n' kafka-1 ;;
-    2) printf '%s\n' kafka-2 ;;
-    3) printf '%s\n' kafka-3 ;;
+    1) printf '%s\\n' kafka-1 ;;
+    2) printf '%s\\n' kafka-2 ;;
+    3) printf '%s\\n' kafka-3 ;;
     *) return 1 ;;
   esac
+}
+
+controller_id() {
+  local service output
+  while IFS= read -r service; do
+    [[ -n "$service" ]] || continue
+    if output="$(timeout --signal=TERM 10s docker compose exec -T "$service" \\
+      /opt/kafka/bin/kafka-metadata-quorum.sh --bootstrap-server "$service:19092" \\
+      describe --status 2>&1)"; then
+      awk '/LeaderId:/ { print $2; found=1; exit } END { if (!found) exit 1 }' <<< "$output"
+      return $?
+    fi
+  done < <(docker compose ps --status running --services)
+  return 1
 }
 
 isr_count() {
@@ -144,14 +158,25 @@ if [[ "$(isr_count "$isr")" -ne 3 ]]; then
   exit 1
 fi
 
+# Keep the active KRaft controller online. This experiment must isolate a
+# broker-follower outage, not combine it with controller-leader election.
+active_controller="$(controller_id)" || {
+  echo "Could not read the active KRaft controller before the fault." >&2
+  exit 1
+}
 follower_id=""
 for broker_id in 1 2 3; do
-  if [[ "$broker_id" != "$leader" ]]; then
+  if [[ "$broker_id" != "$leader" && "$broker_id" != "$active_controller" ]]; then
     follower_id="$broker_id"
     break
   fi
 done
+if [[ -z "$follower_id" ]]; then
+  echo "No non-leader, non-controller follower is available. Leader=$leader controller=$active_controller" >&2
+  exit 1
+fi
 follower_service="$(service_for_broker "$follower_id")"
+echo "Partition leader: $leader; KRaft controller: $active_controller; selected follower: $follower_id."
 
 echo "Starting bounded workload: $COUNT records, $INTERVAL_MS ms interval."
 java -jar "$JAR_PATH" produce --output-dir "$OUTPUT_DIR_JAVA" \
@@ -185,13 +210,40 @@ broker_stopped=1
 docker compose kill "$follower_service"
 
 echo "Checking that the leader remains available and ISR shrinks..."
-sleep "$FAULT_HOLD_SECONDS"
-state="$(read_partition)"
-read -r current_leader current_replicas current_isr <<< "$state"
-if [[ "$current_leader" != "$leader" || "$(isr_count "$current_isr")" -ne 2 ]]; then
-  echo "Unexpected state during follower outage. Leader=$current_leader ISR=$current_isr" >&2
+deadline=$((SECONDS + FAULT_HOLD_SECONDS + 30))
+outage_confirmed=0
+last_state="metadata unavailable"
+while (( SECONDS < deadline )); do
+  if state="$(read_partition 2>/dev/null)"; then
+    read -r current_leader current_replicas current_isr <<< "$state"
+    last_state="$state"
+    if [[ "$current_leader" == "$leader" && "$(isr_count "$current_isr")" -eq 2 ]]; then
+      outage_confirmed=1
+      break
+    fi
+    if [[ "$current_leader" != "$leader" && "$current_leader" != "-1" ]]; then
+      echo "Partition leader changed during follower outage. Expected=$leader observed=$current_leader ISR=$current_isr" >&2
+      break
+    fi
+  fi
+  sleep 2
+done
+if [[ "$outage_confirmed" -ne 1 ]]; then
+  echo "Could not confirm the required follower-outage state before timeout." >&2
+  echo "Expected leader=$leader, ISR count=2; last observed state: $last_state" >&2
+  echo "Container state:" >&2
+  docker compose ps -a >&2 || true
+  echo "Topic description from available brokers:" >&2
+  partition_state >&2 || true
+  echo "KRaft quorum status:" >&2
+  for service in $(docker compose ps --status running --services); do
+    timeout --signal=TERM 10s docker compose exec -T "$service" \\
+      /opt/kafka/bin/kafka-metadata-quorum.sh --bootstrap-server "$service:19092" \\
+      describe --status >&2 && break || true
+  done
   exit 1
 fi
+echo "Confirmed follower outage state: $state"
 
 echo "Restarting follower while workload continues..."
 docker compose start "$follower_service"
