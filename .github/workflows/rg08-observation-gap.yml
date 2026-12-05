@@ -115,7 +115,7 @@ jobs:
               and .postRecoveryReadback.complete == true
               and .producerAcknowledgements.sourceId != .postRecoveryReadback.sourceId
               and ([.producerAcknowledgements.outcomes[] | select(.outcome == "ACKNOWLEDGED")] | length) == 15000
-              and ([.postRecoveryReadback.records[]] | length) == 5000
+              and ([.postRecoveryReadback.records[]] | length) == 15000
             ' "$bundle" >/dev/null
             echo "RG-08 repetition ${attempt}/5 PASS"
           done
