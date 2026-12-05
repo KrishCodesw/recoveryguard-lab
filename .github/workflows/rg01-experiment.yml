@@ -31,8 +31,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
-      RG01_RUN_ID: ci-rg01-${{ github.run_id }}-${{ github.run_attempt }}
-      RG01_TOPIC: recoveryguard-rg01-${{ github.run_id }}-${{ github.run_attempt }}
       RG01_OUTPUT: /tmp/recoveryguard-rg01
 
     steps:
@@ -53,29 +51,30 @@ jobs:
       - name: Build and test ground-truth recorder
         run: mvn --batch-mode --no-transfer-progress -f ground-truth/pom.xml clean verify
 
-      - name: Create isolated RG-01 topic
+      - name: Run three isolated RG-01 repetitions
+        shell: bash
         run: |
-          docker compose exec -T kafka-1 /opt/kafka/bin/kafka-topics.sh \
-            --bootstrap-server kafka-1:19092 \
-            --create --topic "$RG01_TOPIC" \
-            --partitions 1 --replication-factor 3 \
-            --config min.insync.replicas=2 \
-            --config cleanup.policy=delete \
-            --config retention.ms=3600000
-
-      - name: Create independent run manifest
-        run: |
-          java -jar ground-truth/target/ground-truth-0.1.0-SNAPSHOT.jar create \
-            --output-dir "$RG01_OUTPUT" \
-            --run-id "$RG01_RUN_ID" \
-            --topic "$RG01_TOPIC" \
-            --bootstrap-servers localhost:29092 \
-            --description "RG-01 sustained workload during follower recovery"
-
-      - name: Run RG-01 failure and recovery experiment
-        run: |
-          bash scripts/rg-01-sustained-load.sh \
-            "$RG01_RUN_ID" "$RG01_TOPIC" "$RG01_OUTPUT"
+          set -euo pipefail
+          for attempt in 1 2 3; do
+            run_id="ci-rg01-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${attempt}"
+            topic="recoveryguard-rg01-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${attempt}"
+            echo "=== RG-01 repetition ${attempt}/3 ==="
+            docker compose exec -T kafka-1 /opt/kafka/bin/kafka-topics.sh \\
+              --bootstrap-server kafka-1:19092 \\
+              --create --topic "$topic" \\
+              --partitions 1 --replication-factor 3 \\
+              --config min.insync.replicas=2 \\
+              --config cleanup.policy=delete \\
+              --config retention.ms=3600000
+            java -jar ground-truth/target/ground-truth-0.1.0-SNAPSHOT.jar create \\
+              --output-dir "$RG01_OUTPUT" \\
+              --run-id "$run_id" \\
+              --topic "$topic" \\
+              --bootstrap-servers localhost:29092 \\
+              --description "RG-01 sustained workload during follower recovery, repetition ${attempt}"
+            RG01_RECORD_COUNT=10000 RG01_INTERVAL_MS=5 RG01_FAULT_HOLD_SECONDS=10 \\
+              bash scripts/rg-01-sustained-load.sh "$run_id" "$topic" "$RG01_OUTPUT"
+          done
 
       - name: Preserve RG-01 evidence
         if: always()
