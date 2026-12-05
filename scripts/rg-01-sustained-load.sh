@@ -186,12 +186,48 @@ docker compose kill "$follower_service"
 
 echo "Checking that the leader remains available and ISR shrinks..."
 sleep "$FAULT_HOLD_SECONDS"
-state="$(read_partition)"
-read -r current_leader current_replicas current_isr <<< "$state"
-if [[ "$current_leader" != "$leader" || "$(isr_count "$current_isr")" -ne 2 ]]; then
-  echo "Unexpected state during follower outage. Leader=$current_leader ISR=$current_isr" >&2
+
+# Metadata can be briefly unavailable while the broker is stopping. Poll for a
+# bounded period, but accept only the exact expected state: original leader and
+# exactly two ISR members. A timeout is not treated as a successful observation.
+dump_outage_diagnostics() {
+  echo "RG-01 outage diagnostics:" >&2
+  docker compose ps -a >&2 || true
+  for service in kafka-1 kafka-2 kafka-3; do
+    echo "--- $service topic description ---" >&2
+    timeout --signal=TERM 8s docker compose exec -T "$service" \
+      /opt/kafka/bin/kafka-topics.sh --bootstrap-server "$service:19092" \
+      --describe --topic "$TOPIC" >&2 || true
+  done
+  echo "--- recent Kafka logs ---" >&2
+  docker compose logs --no-color --tail=120 kafka-1 kafka-2 kafka-3 >&2 || true
+}
+
+outage_deadline=$((SECONDS + 45))
+outage_observed=0
+last_state="unavailable"
+while (( SECONDS < outage_deadline )); do
+  if state="$(read_partition 2>/dev/null)"; then
+    read -r current_leader current_replicas current_isr <<< "$state"
+    last_state="leader=$current_leader replicas=$current_replicas isr=$current_isr"
+    if [[ "$current_leader" != "$leader" ]]; then
+      echo "Leader changed during the follower-only fault. Expected leader $leader; observed $current_leader." >&2
+      dump_outage_diagnostics
+      exit 1
+    fi
+    if [[ "$(isr_count "$current_isr")" -eq 2 ]]; then
+      outage_observed=1
+      break
+    fi
+  fi
+  sleep 2
+done
+if [[ "$outage_observed" -ne 1 ]]; then
+  echo "Timed out waiting for the expected follower-outage state. Last state: $last_state" >&2
+  dump_outage_diagnostics
   exit 1
 fi
+echo "Observed follower outage: $last_state"
 
 echo "Restarting follower while workload continues..."
 docker compose start "$follower_service"
