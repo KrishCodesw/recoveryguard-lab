@@ -10,7 +10,7 @@ This guide defines the operator workflow for the local RecoveryGuard Lab.
 - Maven 3.9 or later
 - Bash
 - `jq`
-- GNU `timeout` for the RG-00 failure script
+- GNU `timeout` for the RG-00 and RG-01 failure scripts
 
 The failure-injection scripts use Bash and GNU command-line tools. Confirm that these tools are available in the shell before running a scenario.
 
@@ -84,7 +84,7 @@ java -jar ground-truth/target/ground-truth-0.1.0-SNAPSHOT.jar produce \
 
 Record the exact producer command and retain its output. If a producer process runs in the background, wait for it to finish before verification.
 
-## 7. Failure injection
+## 7. Failure injection and recovery
 
 Follow the scenario-specific procedure. Record failure start before the fault action and record failure end after the component has returned or the scenario has reached its defined terminal state.
 
@@ -96,8 +96,32 @@ For RG-00, use:
 bash scripts/rg-00-leader-failure.sh <run-id> <topic-name>
 ```
 
-The script checks the run manifest and topic state before it stops the active partition leader. It attempts to restart the broker if it exits while the broker is stopped.
+The script checks the run manifest, topic replica set, and ISR before it stops the active partition leader. When `RG00_PRODUCER_PID` is set, it also waits for at least 100 durable `ACK_CONFIRMED` ledger events while the producer is active. It records the leader, replica set, ISR, and pre-fault confirmed-write count. It attempts to restart the broker if it exits while the broker is stopped.
 
+
+For RG-01, create a new one-partition topic with replication factor 3 and `min.insync.replicas=2`. Then create a new ground-truth run. Start the bounded sustained workload and follower fault runner:
+
+```bash
+docker compose exec -T kafka-1 /opt/kafka/bin/kafka-topics.sh \
+  --bootstrap-server kafka-1:19092 \
+  --create --topic <topic-name> \
+  --partitions 1 --replication-factor 3 \
+  --config min.insync.replicas=2 \
+  --config cleanup.policy=delete \
+  --config retention.ms=3600000
+
+java -jar ground-truth/target/ground-truth-0.1.0-SNAPSHOT.jar create \
+  --output-dir runs --run-id <run-id> --topic <topic-name> \
+  --bootstrap-servers localhost:29092 \
+  --description "RG-01 sustained workload during follower recovery"
+
+RG01_RECORD_COUNT=10000 RG01_INTERVAL_MS=5 RG01_FAULT_HOLD_SECONDS=10 \
+  bash scripts/rg-01-sustained-load.sh <run-id> <topic-name> runs
+```
+
+The runner reads the active KRaft controller ID through the Kafka Admin API. It selects a replica that is neither the partition leader nor the active controller. It waits for at least 100 durable confirmed writes before it stops the follower. It requires the original partition leader to remain active and the ISR to fall from three members to two. It restarts the follower while writes continue. It then requires ISR=3 and verifies every confirmed write.
+
+The default workload is 100,000 records. The CI profile uses 10,000 records. Change the workload rate only after a baseline measurement on the target host. A local Compose test is not proof of production-scale throughput.
 ## 8. Run RG-06 acknowledgement uncertainty
 
 Build the ground-truth JAR, start the Lab cluster, and run the isolated fault scenario:

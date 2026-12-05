@@ -6,7 +6,7 @@ RecoveryGuard Lab is the controlled engineering environment used to test Kafka r
 
 The Lab contains the Kafka cluster definition, test workloads, failure-injection procedures, ground-truth recorder, and record verifier. It is not part of the RecoveryGuard product runtime.
 
-> **Environment status:** The repository contains a three-broker Apache Kafka 4.4.0 KRaft test cluster and an independent ground-truth recorder. RG-00 has one valid 10,000-record run. RG-01 has one valid 100,000-record standalone run; its Product integration needs a passing end-to-end run. RG-06 has five isolated Lab repetitions and Product evaluation logic. Repetition and Product integration acceptance remain open. RG-02 through RG-05 and RG-07 through RG-09 are not complete.
+> **Environment status (2026-12-05):** RG-00 and RG-01 each pass three isolated repetitions on Apache Kafka 4.4.0. Each run preserved all 10,000 confirmed writes. RG-06 passes five Lab repetitions with the expected `INCONCLUSIVE` result for one unknown acknowledgement. The evidence artifacts are retained in GitHub Actions. Product integration passed for one RG-00, RG-01, and RG-06 run. A five-repetition RG-06 Product check is in progress. RG-02 through RG-05 and RG-07 through RG-09 are not implemented.
 
 ## 1. Lab responsibilities
 
@@ -26,10 +26,14 @@ The Lab contains the Kafka cluster definition, test workloads, failure-injection
 | `config/toxiproxy.json` | Per-broker Toxiproxy routes for RG-06 response-delay tests |
 | `ground-truth/` | Producer, durable event ledger, failure recorder, and record verifier |
 | `scripts/smoke-test.sh` | Basic cluster and replication smoke test |
-| `scripts/rg-00-leader-failure.sh` | RG-00 active leader failure injection |
+| `scripts/rg-00-leader-failure.sh` | RG-00 active leader failure injection; waits for confirmed writes before the fault |
+| `scripts/rg-01-sustained-load.sh` | RG-01 sustained writes during a non-leader, non-controller follower outage |
 | `scripts/rg-06-ack-uncertainty.sh` | RG-06 producer acknowledgement uncertainty experiment |
 | `docs/stage-3.6-scenario-specification.md` | Scenario catalogue, evidence requirements, and experiment plan |
-| `.github/workflows/` | Cluster smoke tests and ground-truth CI |
+| `.github/workflows/rg00-experiment.yml` | Three isolated RG-00 leader-failure repetitions |
+| `.github/workflows/rg01-experiment.yml` | Three isolated RG-01 follower-recovery repetitions |
+| `.github/workflows/lab-smoke.yml` | Cluster smoke, record verification, and five RG-06 repetitions |
+| `.github/workflows/` | Lab build and scenario CI |
 
 Run outputs belong in local `runs/` and `reports/` directories. Do not commit broker data, generated records, credentials, or run output.
 
@@ -326,4 +330,4 @@ Do not compare runs when their relevant configuration differs without recording 
 - [Experiment record template](docs/experiment-record-template.md)
 - [Stage 3.6 scenario specification](docs/stage-3.6-scenario-specification.md)
 
-The scenario specification records the experiment catalogue, evidence gaps, execution order, acceptance criteria, and validated RG-00 baseline.
+The scenario specification records the experiment catalogue, evidence gaps, execution order, acceptance criteria, and current validated RG-00, RG-01, and RG-06 results.
