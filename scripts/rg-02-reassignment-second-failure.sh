@@ -83,13 +83,18 @@ state_json() {
     | sort_by(.partition)'
 }
 confirmed_count() { jq -s '[.[]|select(.eventType=="ACK_CONFIRMED")]|length' "$LEDGER"; }
+reassignment_status() {
+  admin kafka-reassign-partitions.sh \
+    --reassignment-json-file "$CONTAINER_RUN_DIR/target-reassignment.json" \
+    --verify
+}
 record_state() {
-  local phase="$1" list description now
-  list="$(admin kafka-reassign-partitions.sh --list)"
+  local phase="$1" status description now
+  status="$(reassignment_status)"
   description="$(topic_description)"
   now="$(date -u +%Y-%m-%dT%H:%M:%S.%3NZ)"
-  jq -cn --arg phase "$phase" --arg observedAt "$now" --arg reassignment "$list" --arg metadata "$description" \
-    '{phase:$phase,observedAt:$observedAt,reassignmentOutput:$reassignment,topicDescription:$metadata}' \
+  jq -cn --arg phase "$phase" --arg observedAt "$now" --arg reassignmentStatus "$status" --arg metadata "$description" \
+    '{phase:$phase,observedAt:$observedAt,reassignmentStatus:$reassignmentStatus,topicDescription:$metadata}' \
     >> "$RUN_DIR/reassignment-timeline.jsonl"
   printf '[%s] %s\n%s\n' "$now" "$phase" "$description" >> "$RUN_DIR/partition-state-timeline.log"
 }
@@ -170,12 +175,22 @@ admin kafka-reassign-partitions.sh --execute \
 active=0
 deadline=$((SECONDS+90))
 while (( SECONDS<deadline )); do
-  list="$(admin kafka-reassign-partitions.sh --list)"
-  printf '%s\n' "$list" >> "$RUN_DIR/reassignment-list.log"
-  if grep -Fq "$TOPIC" <<< "$list"; then active=1; break; fi
+  status="$(reassignment_status)"
+  printf '%s\n' "$status" >> "$RUN_DIR/reassignment-status.log"
+  if grep -Fq "is still in progress" <<< "$status"; then
+    active=1
+    break
+  fi
   sleep 1
 done
-[[ "$active" -eq 1 ]] || { echo "Kafka did not report active reassignment for this topic." >&2; exit 1; }
+if [[ "$active" -ne 1 ]]; then
+  echo "Kafka did not report any target partition as still in progress." >&2
+  echo "Last reassignment status:" >&2
+  printf '%s\n' "$status" >&2
+  echo "Current partition metadata:" >&2
+  topic_description >&2 || true
+  exit 1
+fi
 record_state "active-before-second-failure"
 
 failed_broker="$(jq -er '.partitions[0].replicas[0]' <<< "$current")"
@@ -188,9 +203,13 @@ failure_started=1
 stopped=1
 dc kill "$failed_service" > "$RUN_DIR/second-broker-failure.log"
 sleep 1
-list="$(admin kafka-reassign-partitions.sh --list)"
-printf '%s\n' "$list" > "$RUN_DIR/reassignment-list-during-failure.txt"
-grep -Fq "$TOPIC" <<< "$list" || { echo "Reassignment was not active during the second failure." >&2; exit 1; }
+status="$(reassignment_status)"
+printf '%s\n' "$status" > "$RUN_DIR/reassignment-status-during-failure.txt"
+grep -Fq "is still in progress" <<< "$status" || {
+  echo "No target partition remained in progress after the second broker failure." >&2
+  printf '%s\n' "$status" >&2
+  exit 1
+}
 record_state "second-broker-down"
 for sample in $(seq 1 "$HOLD_SECONDS"); do record_state "second-broker-down-$sample"; sleep 1; done
 count_during="$(confirmed_count)"
@@ -214,15 +233,23 @@ failure_ended=1
 complete=0
 deadline=$((SECONDS+TIMEOUT_SECONDS))
 while (( SECONDS<deadline )); do
-  list="$(admin kafka-reassign-partitions.sh --list)"
+  status="$(reassignment_status)"
   record_state "reassignment-progress"
-  if ! grep -Fq "$TOPIC" <<< "$list"; then complete=1; break; fi
+  printf '%s\n' "$status" > "$RUN_DIR/reassignment-status-latest.txt"
+  if ! grep -Fq "is still in progress" <<< "$status"; then
+    complete=1
+    break
+  fi
   sleep 2
 done
-[[ "$complete" -eq 1 ]] || { echo "Reassignment did not complete before the timeout." >&2; exit 1; }
+[[ "$complete" -eq 1 ]] || {
+  echo "Reassignment did not complete before the timeout." >&2
+  cat "$RUN_DIR/reassignment-status-latest.txt" >&2
+  exit 1
+}
 
-admin kafka-reassign-partitions.sh --verify \
-  --reassignment-json-file "$CONTAINER_RUN_DIR/target-reassignment.json" > "$RUN_DIR/reassignment-verify.log"
+# Kafka --verify removes the temporary replication throttle after completion.
+printf '%s\n' "$status" > "$RUN_DIR/reassignment-verify.log"
 final_description="$(topic_description)"
 printf '%s\n' "$final_description" > "$RUN_DIR/partition-state-after.txt"
 final_assignment="$(assignment_json "$final_description")"
@@ -267,4 +294,4 @@ jq -n --arg runId "$RUN_ID" --arg topic "$TOPIC" --arg failureService "$failed_s
   cd "$RUN_DIR"
   find . -type f ! -name evidence.sha256 -print0 | sort -z | xargs -0 sha256sum > evidence.sha256
 )
-echo "RG-02 PASS: real throttled reassignment recovered after a second broker failure."
+echo "RG-02 PASS: Kafka verified throttled reassignment after a second broker failure and removed the temporary throttle."
