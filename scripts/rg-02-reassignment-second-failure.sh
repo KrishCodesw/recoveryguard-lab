@@ -138,13 +138,33 @@ java -jar "$JAR_PATH" produce --output-dir "$OUTPUT_JAVA" --run-id "$RUN_ID" \
   > "$RUN_DIR/producer.log" 2>&1 &
 producer_pid=$!
 deadline=$((SECONDS+TIMEOUT_SECONDS))
+min_confirmed_before_reassignment=$((COUNT * 80 / 100))
+(( min_confirmed_before_reassignment > 0 )) || min_confirmed_before_reassignment=1
+(( min_confirmed_before_reassignment < COUNT )) || {
+  echo "RG-02 needs a producer batch with records both before and during reassignment." >&2
+  exit 2
+}
+
+echo "Waiting for $min_confirmed_before_reassignment confirmed records before reassignment."
+deadline=$((SECONDS+TIMEOUT_SECONDS))
 while (( SECONDS<deadline )); do
   count="$(confirmed_count)"
-  if (( count>=100 )); then break; fi
+  if (( count>=min_confirmed_before_reassignment )); then break; fi
   kill -0 "$producer_pid" 2>/dev/null || { cat "$RUN_DIR/producer.log" >&2; exit 1; }
   sleep 1
 done
-(( SECONDS<deadline )) || { echo "Producer did not reach 100 confirmed writes." >&2; exit 1; }
+(( count>=min_confirmed_before_reassignment )) || {
+  echo "Producer did not reach $min_confirmed_before_reassignment confirmed writes." >&2
+  exit 1
+}
+(( count < COUNT )) || {
+  echo "Producer completed before reassignment could start." >&2
+  exit 1
+}
+kill -0 "$producer_pid" 2>/dev/null || {
+  echo "Producer is not active when reassignment is about to start." >&2
+  exit 1
+}
 
 initial="$(topic_description)"
 printf '%s\n' "$initial" > "$RUN_DIR/partition-state-before.txt"
@@ -180,6 +200,11 @@ while (( SECONDS<deadline )); do
   if grep -Fq "is still in progress" <<< "$status"; then
     active=1
     break
+  fi
+  if grep -Fq "is completed" <<< "$status"; then
+    echo "Kafka completed the target reassignment before the second-failure window opened." >&2
+    printf '%s\n' "$status" >&2
+    exit 1
   fi
   sleep 1
 done
