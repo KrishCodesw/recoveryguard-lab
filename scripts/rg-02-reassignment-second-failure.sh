@@ -162,7 +162,8 @@ producer_pid=$!
   exit 2
 }
 minimum_tail_by_fraction=$(((COUNT + 4) / 5))
-minimum_tail_by_duration=$(((HOLD_SECONDS + 20) * 1000 + INTERVAL_MS - 1))
+# Reserve time for reassignment startup, failure sampling, and recovery commands.
+minimum_tail_by_duration=$(((HOLD_SECONDS + 60) * 1000 + INTERVAL_MS - 1))
 minimum_tail_by_duration=$((minimum_tail_by_duration / INTERVAL_MS))
 remaining_tail_records="$minimum_tail_by_fraction"
 (( minimum_tail_by_duration > remaining_tail_records )) && remaining_tail_records="$minimum_tail_by_duration"
@@ -173,7 +174,7 @@ remaining_tail_records="$minimum_tail_by_fraction"
 min_confirmed_before_reassignment=$((COUNT - remaining_tail_records))
 
 echo "Waiting for $min_confirmed_before_reassignment confirmed records before reassignment."
-echo "Reserving $remaining_tail_records producer records for reassignment and the failure window."
+echo "Reserving $remaining_tail_records producer records for reassignment, failure sampling, and recovery."
 deadline=$((SECONDS+TIMEOUT_SECONDS))
 while (( SECONDS<deadline )); do
   count="$(confirmed_count)"
