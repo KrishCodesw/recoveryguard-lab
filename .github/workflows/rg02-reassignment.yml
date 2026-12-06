@@ -19,8 +19,10 @@ permissions:
   contents: read
 
 concurrency:
-  group: rg02-reassignment
-  cancel-in-progress: false
+  # Keep only the newest RG-02 run for each branch. Older PR revisions
+  # must not hold the single-experiment queue after the branch has moved on.
+  group: rg02-reassignment-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   rg02:
@@ -69,7 +71,7 @@ jobs:
             run_id="ci-rg02-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$attempt"
             topic="recoveryguard-rg02-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$attempt"
             echo "=== RG-02 repetition $attempt/3 ==="
-            RG02_RECORD_COUNT=10000 \
+            RG02_RECORD_COUNT=32000 \
             RG02_PAYLOAD_BYTES=1024 \
             RG02_INTERVAL_MS=10 \
             RG02_THROTTLE_BYTES_PER_SECOND=262144 \

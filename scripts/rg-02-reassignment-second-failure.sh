@@ -6,14 +6,16 @@ TOPIC="$2"
 OUTPUT_DIR="$3"
 PROJECT="${RG02_COMPOSE_PROJECT:-recoveryguard-rg02}"
 JAR="ground-truth/target/ground-truth-0.1.0-SNAPSHOT.jar"
-COUNT="${RG02_RECORD_COUNT:-10000}"
+COUNT="${RG02_RECORD_COUNT:-32000}"
 PAYLOAD_BYTES="${RG02_PAYLOAD_BYTES:-1024}"
 INTERVAL_MS="${RG02_INTERVAL_MS:-10}"
+PRODUCER_DEADLINE_SECONDS="${RG02_PRODUCER_DEADLINE_SECONDS:-900}"
 THROTTLE_BPS="${RG02_THROTTLE_BYTES_PER_SECOND:-262144}"
 HOLD_SECONDS="${RG02_FAULT_HOLD_SECONDS:-8}"
 TIMEOUT_SECONDS="${RG02_TIMEOUT_SECONDS:-300}"
 BROKERS='[101,102,103,104,105,106]'
 INTERNAL="rg02-broker-101:19092,rg02-broker-102:19092,rg02-broker-103:19092,rg02-broker-104:19092,rg02-broker-105:19092,rg02-broker-106:19092"
+ADMIN_BOOTSTRAP="$INTERNAL"
 EXTERNAL="localhost:29101,localhost:29102,localhost:29103,localhost:29104,localhost:29105,localhost:29106"
 RUN_DIR="$OUTPUT_DIR/$RUN_ID"
 CONTAINER_RUN_DIR="/var/lib/recoveryguard-lab/$RUN_DIR"
@@ -26,10 +28,12 @@ FAILURE_ID="rg-02-$RUN_ID-second-broker-failure"
 [[ -n "$RUN_ID" && -n "$TOPIC" && -n "$OUTPUT_DIR" ]] || { echo "RUN_ID, TOPIC and OUTPUT_DIR are required." >&2; exit 2; }
 [[ "$RUN_ID" =~ ^[A-Za-z0-9._-]{1,80}$ && "$TOPIC" =~ ^[A-Za-z0-9._-]{1,249}$ ]] || { echo "Invalid run ID or topic." >&2; exit 2; }
 case "$OUTPUT_DIR" in runs|runs/*) ;; *) echo "OUTPUT_DIR must be under runs/." >&2; exit 2 ;; esac
-for value in "$COUNT" "$PAYLOAD_BYTES" "$THROTTLE_BPS" "$HOLD_SECONDS" "$TIMEOUT_SECONDS"; do
+for value in "$COUNT" "$PAYLOAD_BYTES" "$THROTTLE_BPS" "$HOLD_SECONDS" "$TIMEOUT_SECONDS" "$PRODUCER_DEADLINE_SECONDS"; do
   [[ "$value" =~ ^[1-9][0-9]*$ ]] || { echo "Numeric settings must be positive integers." >&2; exit 2; }
 done
 [[ "$INTERVAL_MS" =~ ^[0-9]+$ ]] || exit 2
+# Bash treats leading-zero integers as octal. Java accepts this value as decimal.
+INTERVAL_MS=$((10#$INTERVAL_MS))
 command -v jq >/dev/null && command -v timeout >/dev/null || { echo "jq and GNU timeout are required." >&2; exit 2; }
 [[ -s "$JAR" ]] || { echo "Build the independent ground-truth JAR first." >&2; exit 2; }
 
@@ -55,7 +59,7 @@ dc() { docker compose --project-name "$PROJECT" -f docker-compose.rg02.yml "$@";
 admin() {
   local tool="$1"
   shift
-  dc exec -T rg02-controller-1 "/opt/kafka/bin/$tool" --bootstrap-server "$INTERNAL" "$@"
+  dc exec -T rg02-controller-1 "/opt/kafka/bin/$tool" --bootstrap-server "$ADMIN_BOOTSTRAP" "$@"
 }
 quorum_status() {
   dc exec -T rg02-controller-1 /opt/kafka/bin/kafka-metadata-quorum.sh \
@@ -84,9 +88,26 @@ state_json() {
 }
 confirmed_count() { jq -s '[.[]|select(.eventType=="ACK_CONFIRMED")]|length' "$LEDGER"; }
 reassignment_status() {
+  # --list uses ListPartitionReassignments only. --verify also describes
+  # partitions that are no longer moving, which can contact the failed broker.
+  admin kafka-reassign-partitions.sh --list
+}
+reassignment_verify() {
+  # Run --verify only after the failed broker has returned. This also clears
+  # the temporary broker and topic replication throttles after completion.
   admin kafka-reassign-partitions.sh \
     --reassignment-json-file "$CONTAINER_RUN_DIR/target-reassignment.json" \
     --verify
+}
+has_target_reassignment() {
+  local status="$1"
+  local partition
+  for partition in 0 1 2 3 4 5; do
+    if grep -Fq -- "$TOPIC-$partition: replicas:" <<< "$status"; then
+      return 0
+    fi
+  done
+  return 1
 }
 record_state() {
   local phase="$1" status description now
@@ -135,16 +156,47 @@ admin kafka-topics.sh --create --topic "$TOPIC" --partitions 6 --replication-fac
 
 java -jar "$JAR_PATH" produce --output-dir "$OUTPUT_JAVA" --run-id "$RUN_ID" \
   --count "$COUNT" --payload-bytes "$PAYLOAD_BYTES" --interval-ms "$INTERVAL_MS" \
+  --producer-deadline-seconds "$PRODUCER_DEADLINE_SECONDS" \
   > "$RUN_DIR/producer.log" 2>&1 &
 producer_pid=$!
+(( INTERVAL_MS > 0 )) || {
+  echo "RG-02 requires a paced producer so it stays active during reassignment and failure." >&2
+  exit 2
+}
+minimum_tail_by_fraction=$(((COUNT + 4) / 5))
+# Reserve 180 seconds for controller/Admin latency, plus the configured
+# broker-failure hold. The Lab records several Admin observations during this window.
+minimum_tail_by_duration=$(((HOLD_SECONDS + 180) * 1000 + INTERVAL_MS - 1))
+minimum_tail_by_duration=$((minimum_tail_by_duration / INTERVAL_MS))
+remaining_tail_records="$minimum_tail_by_fraction"
+(( minimum_tail_by_duration > remaining_tail_records )) && remaining_tail_records="$minimum_tail_by_duration"
+(( remaining_tail_records < COUNT )) || {
+  echo "Producer batch is too short for the configured fault hold. Increase RG02_RECORD_COUNT or RG02_INTERVAL_MS." >&2
+  exit 2
+}
+min_confirmed_before_reassignment=$((COUNT - remaining_tail_records))
+
+echo "Waiting for $min_confirmed_before_reassignment confirmed records before reassignment."
+echo "Reserving $remaining_tail_records producer records for reassignment, failure sampling, and recovery."
 deadline=$((SECONDS+TIMEOUT_SECONDS))
 while (( SECONDS<deadline )); do
   count="$(confirmed_count)"
-  if (( count>=100 )); then break; fi
+  if (( count>=min_confirmed_before_reassignment )); then break; fi
   kill -0 "$producer_pid" 2>/dev/null || { cat "$RUN_DIR/producer.log" >&2; exit 1; }
   sleep 1
 done
-(( SECONDS<deadline )) || { echo "Producer did not reach 100 confirmed writes." >&2; exit 1; }
+(( count>=min_confirmed_before_reassignment )) || {
+  echo "Producer did not reach $min_confirmed_before_reassignment confirmed writes." >&2
+  exit 1
+}
+(( count < COUNT )) || {
+  echo "Producer completed before reassignment could start." >&2
+  exit 1
+}
+kill -0 "$producer_pid" 2>/dev/null || {
+  echo "Producer is not active when reassignment is about to start." >&2
+  exit 1
+}
 
 initial="$(topic_description)"
 printf '%s\n' "$initial" > "$RUN_DIR/partition-state-before.txt"
@@ -177,7 +229,7 @@ deadline=$((SECONDS+90))
 while (( SECONDS<deadline )); do
   status="$(reassignment_status)"
   printf '%s\n' "$status" >> "$RUN_DIR/reassignment-status.log"
-  if grep -Fq "is still in progress" <<< "$status"; then
+  if has_target_reassignment "$status"; then
     active=1
     break
   fi
@@ -195,6 +247,14 @@ record_state "active-before-second-failure"
 
 failed_broker="$(jq -er '.partitions[0].replicas[0]' <<< "$current")"
 failed_service="$(broker_service "$failed_broker")"
+# A stopped container may no longer resolve through Docker DNS. Keep Kafka
+# AdminClient bootstrap discovery on the five brokers that remain online.
+live_bootstrap=()
+for id in 101 102 103 104 105 106; do
+  [[ "$id" == "$failed_broker" ]] || live_bootstrap+=("rg02-broker-$id:19092")
+done
+ADMIN_BOOTSTRAP="$(IFS=,; echo "${live_bootstrap[*]}")"
+printf '%s\n' "$ADMIN_BOOTSTRAP" > "$RUN_DIR/admin-bootstrap-after-second-failure.txt"
 count_before="$(confirmed_count)"
 java -jar "$JAR_PATH" failure-start --output-dir "$OUTPUT_JAVA" --run-id "$RUN_ID" \
   --failure-id "$FAILURE_ID" --target "$failed_service" --action container-kill \
@@ -202,16 +262,23 @@ java -jar "$JAR_PATH" failure-start --output-dir "$OUTPUT_JAVA" --run-id "$RUN_I
 failure_started=1
 stopped=1
 dc kill "$failed_service" > "$RUN_DIR/second-broker-failure.log"
+failure_hold_deadline=$((SECONDS+HOLD_SECONDS))
 sleep 1
 status="$(reassignment_status)"
 printf '%s\n' "$status" > "$RUN_DIR/reassignment-status-during-failure.txt"
-grep -Fq "is still in progress" <<< "$status" || {
+has_target_reassignment "$status" || {
   echo "No target partition remained in progress after the second broker failure." >&2
   printf '%s\n' "$status" >&2
   exit 1
 }
 record_state "second-broker-down"
-for sample in $(seq 1 "$HOLD_SECONDS"); do record_state "second-broker-down-$sample"; sleep 1; done
+sample=0
+while (( SECONDS < failure_hold_deadline )); do
+  sample=$((sample+1))
+  record_state "second-broker-down-$sample"
+  remaining_hold=$((failure_hold_deadline-SECONDS))
+  (( remaining_hold > 0 )) && sleep "$remaining_hold"
+done
 count_during="$(confirmed_count)"
 writes_during=$((count_during-count_before))
 (( writes_during>0 )) || { echo "No confirmed writes occurred during the second broker failure." >&2; exit 1; }
@@ -236,7 +303,7 @@ while (( SECONDS<deadline )); do
   status="$(reassignment_status)"
   record_state "reassignment-progress"
   printf '%s\n' "$status" > "$RUN_DIR/reassignment-status-latest.txt"
-  if ! grep -Fq "is still in progress" <<< "$status"; then
+  if ! has_target_reassignment "$status"; then
     complete=1
     break
   fi
@@ -248,8 +315,10 @@ done
   exit 1
 }
 
-# Kafka --verify removes the temporary replication throttle after completion.
-printf '%s\n' "$status" > "$RUN_DIR/reassignment-verify.log"
+# --list reported no active reassignment. Verify final status and remove
+# temporary throttles now that all brokers are online again.
+verify_status="$(reassignment_verify)"
+printf '%s\n' "$verify_status" > "$RUN_DIR/reassignment-verify.log"
 final_description="$(topic_description)"
 printf '%s\n' "$final_description" > "$RUN_DIR/partition-state-after.txt"
 final_assignment="$(assignment_json "$final_description")"
