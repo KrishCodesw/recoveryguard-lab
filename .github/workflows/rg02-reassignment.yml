@@ -71,7 +71,7 @@ jobs:
             run_id="ci-rg02-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$attempt"
             topic="recoveryguard-rg02-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$attempt"
             echo "=== RG-02 repetition $attempt/3 ==="
-            RG02_RECORD_COUNT=10000 \
+            RG02_RECORD_COUNT=20000 \
             RG02_PAYLOAD_BYTES=1024 \
             RG02_INTERVAL_MS=10 \
             RG02_THROTTLE_BYTES_PER_SECOND=262144 \
