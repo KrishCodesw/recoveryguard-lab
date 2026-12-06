@@ -6,7 +6,7 @@ TOPIC="$2"
 OUTPUT_DIR="$3"
 PROJECT="${RG02_COMPOSE_PROJECT:-recoveryguard-rg02}"
 JAR="ground-truth/target/ground-truth-0.1.0-SNAPSHOT.jar"
-COUNT="${RG02_RECORD_COUNT:-10000}"
+COUNT="${RG02_RECORD_COUNT:-32000}"
 PAYLOAD_BYTES="${RG02_PAYLOAD_BYTES:-1024}"
 INTERVAL_MS="${RG02_INTERVAL_MS:-10}"
 THROTTLE_BPS="${RG02_THROTTLE_BYTES_PER_SECOND:-262144}"
@@ -162,8 +162,9 @@ producer_pid=$!
   exit 2
 }
 minimum_tail_by_fraction=$(((COUNT + 4) / 5))
-# Reserve time for reassignment startup, failure sampling, and recovery commands.
-minimum_tail_by_duration=$(((HOLD_SECONDS + 60) * 1000 + INTERVAL_MS - 1))
+# Reserve 180 seconds for controller/Admin latency, plus the configured
+# broker-failure hold. The Lab records several Admin observations during this window.
+minimum_tail_by_duration=$(((HOLD_SECONDS + 180) * 1000 + INTERVAL_MS - 1))
 minimum_tail_by_duration=$((minimum_tail_by_duration / INTERVAL_MS))
 remaining_tail_records="$minimum_tail_by_fraction"
 (( minimum_tail_by_duration > remaining_tail_records )) && remaining_tail_records="$minimum_tail_by_duration"
@@ -259,6 +260,7 @@ java -jar "$JAR_PATH" failure-start --output-dir "$OUTPUT_JAVA" --run-id "$RUN_I
 failure_started=1
 stopped=1
 dc kill "$failed_service" > "$RUN_DIR/second-broker-failure.log"
+failure_hold_deadline=$((SECONDS+HOLD_SECONDS))
 sleep 1
 status="$(reassignment_status)"
 printf '%s\n' "$status" > "$RUN_DIR/reassignment-status-during-failure.txt"
@@ -268,7 +270,13 @@ has_target_reassignment "$status" || {
   exit 1
 }
 record_state "second-broker-down"
-for sample in $(seq 1 "$HOLD_SECONDS"); do record_state "second-broker-down-$sample"; sleep 1; done
+sample=0
+while (( SECONDS < failure_hold_deadline )); do
+  sample=$((sample+1))
+  record_state "second-broker-down-$sample"
+  remaining_hold=$((failure_hold_deadline-SECONDS))
+  (( remaining_hold > 0 )) && sleep "$remaining_hold"
+done
 count_during="$(confirmed_count)"
 writes_during=$((count_during-count_before))
 (( writes_during>0 )) || { echo "No confirmed writes occurred during the second broker failure." >&2; exit 1; }
