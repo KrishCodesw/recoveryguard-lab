@@ -20,9 +20,22 @@ import java.util.concurrent.atomic.AtomicReference;
 
 final class WorkloadProducer {
     private static final int INTENT_BATCH_SIZE = 128;
-    private static final Duration PRODUCER_DEADLINE = Duration.ofSeconds(300);
+    private static final Duration DEFAULT_PRODUCER_DEADLINE = Duration.ofSeconds(300);
+    private static final Duration MAX_PRODUCER_DEADLINE = Duration.ofHours(1);
 
     int produce(RunStore.Run run, int count, int payloadBytes, long intervalMs) throws Exception {
+        return produce(run, count, payloadBytes, intervalMs, DEFAULT_PRODUCER_DEADLINE);
+    }
+
+    int produce(
+            RunStore.Run run, int count, int payloadBytes, long intervalMs, Duration producerDeadline)
+            throws Exception {
+        if (producerDeadline == null || producerDeadline.isZero()
+                || producerDeadline.isNegative()
+                || producerDeadline.compareTo(MAX_PRODUCER_DEADLINE) > 0) {
+            throw new IllegalArgumentException(
+                    "producerDeadline must be positive and no greater than 3600 seconds");
+        }
         if (count < 1 || count > 1_000_000) {
             throw new IllegalArgumentException("count must be between 1 and 1000000");
         }
@@ -67,7 +80,7 @@ final class WorkloadProducer {
         int sendAttempts = 0;
 
         try {
-            deadline = System.nanoTime() + PRODUCER_DEADLINE.toNanos();
+            deadline = System.nanoTime() + producerDeadline.toNanos();
             producer = new KafkaProducer<>(properties);
 
             List<PendingSend> batch = new ArrayList<>(INTENT_BATCH_SIZE);
