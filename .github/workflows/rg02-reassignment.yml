@@ -19,8 +19,10 @@ permissions:
   contents: read
 
 concurrency:
-  group: rg02-reassignment
-  cancel-in-progress: false
+  # Keep only the newest RG-02 run for each branch. Older PR revisions
+  # must not hold the single-experiment queue after the branch has moved on.
+  group: rg02-reassignment-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   rg02:
