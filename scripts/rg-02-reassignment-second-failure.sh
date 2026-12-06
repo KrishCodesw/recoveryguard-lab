@@ -30,6 +30,8 @@ for value in "$COUNT" "$PAYLOAD_BYTES" "$THROTTLE_BPS" "$HOLD_SECONDS" "$TIMEOUT
   [[ "$value" =~ ^[1-9][0-9]*$ ]] || { echo "Numeric settings must be positive integers." >&2; exit 2; }
 done
 [[ "$INTERVAL_MS" =~ ^[0-9]+$ ]] || exit 2
+# Bash treats leading-zero integers as octal. Java accepts this value as decimal.
+INTERVAL_MS=$((10#$INTERVAL_MS))
 command -v jq >/dev/null && command -v timeout >/dev/null || { echo "jq and GNU timeout are required." >&2; exit 2; }
 [[ -s "$JAR" ]] || { echo "Build the independent ground-truth JAR first." >&2; exit 2; }
 
