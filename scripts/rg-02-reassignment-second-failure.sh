@@ -137,7 +137,6 @@ java -jar "$JAR_PATH" produce --output-dir "$OUTPUT_JAVA" --run-id "$RUN_ID" \
   --count "$COUNT" --payload-bytes "$PAYLOAD_BYTES" --interval-ms "$INTERVAL_MS" \
   > "$RUN_DIR/producer.log" 2>&1 &
 producer_pid=$!
-deadline=$((SECONDS+TIMEOUT_SECONDS))
 min_confirmed_before_reassignment=$((COUNT * 80 / 100))
 (( min_confirmed_before_reassignment > 0 )) || min_confirmed_before_reassignment=1
 (( min_confirmed_before_reassignment < COUNT )) || {
