@@ -87,9 +87,26 @@ state_json() {
 }
 confirmed_count() { jq -s '[.[]|select(.eventType=="ACK_CONFIRMED")]|length' "$LEDGER"; }
 reassignment_status() {
+  # --list uses ListPartitionReassignments only. --verify also describes
+  # partitions that are no longer moving, which can contact the failed broker.
+  admin kafka-reassign-partitions.sh --list
+}
+reassignment_verify() {
+  # Run --verify only after the failed broker has returned. This also clears
+  # the temporary broker and topic replication throttles after completion.
   admin kafka-reassign-partitions.sh \
     --reassignment-json-file "$CONTAINER_RUN_DIR/target-reassignment.json" \
     --verify
+}
+has_target_reassignment() {
+  local status="$1"
+  local partition
+  for partition in 0 1 2 3 4 5; do
+    if grep -Fq -- "$TOPIC-$partition: replicas:" <<< "$status"; then
+      return 0
+    fi
+  done
+  return 1
 }
 record_state() {
   local phase="$1" status description now
@@ -208,14 +225,9 @@ deadline=$((SECONDS+90))
 while (( SECONDS<deadline )); do
   status="$(reassignment_status)"
   printf '%s\n' "$status" >> "$RUN_DIR/reassignment-status.log"
-  if grep -Fq "is still in progress" <<< "$status"; then
+  if has_target_reassignment "$status"; then
     active=1
     break
-  fi
-  if grep -Fq "is completed" <<< "$status"; then
-    echo "Kafka completed the target reassignment before the second-failure window opened." >&2
-    printf '%s\n' "$status" >&2
-    exit 1
   fi
   sleep 1
 done
@@ -249,7 +261,7 @@ dc kill "$failed_service" > "$RUN_DIR/second-broker-failure.log"
 sleep 1
 status="$(reassignment_status)"
 printf '%s\n' "$status" > "$RUN_DIR/reassignment-status-during-failure.txt"
-grep -Fq "is still in progress" <<< "$status" || {
+has_target_reassignment "$status" || {
   echo "No target partition remained in progress after the second broker failure." >&2
   printf '%s\n' "$status" >&2
   exit 1
@@ -280,7 +292,7 @@ while (( SECONDS<deadline )); do
   status="$(reassignment_status)"
   record_state "reassignment-progress"
   printf '%s\n' "$status" > "$RUN_DIR/reassignment-status-latest.txt"
-  if ! grep -Fq "is still in progress" <<< "$status"; then
+  if ! has_target_reassignment "$status"; then
     complete=1
     break
   fi
@@ -292,8 +304,10 @@ done
   exit 1
 }
 
-# Kafka --verify removes the temporary replication throttle after completion.
-printf '%s\n' "$status" > "$RUN_DIR/reassignment-verify.log"
+# --list reported no active reassignment. Verify final status and remove
+# temporary throttles now that all brokers are online again.
+verify_status="$(reassignment_verify)"
+printf '%s\n' "$verify_status" > "$RUN_DIR/reassignment-verify.log"
 final_description="$(topic_description)"
 printf '%s\n' "$final_description" > "$RUN_DIR/partition-state-after.txt"
 final_assignment="$(assignment_json "$final_description")"
