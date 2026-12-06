@@ -27,6 +27,20 @@ class GroundTruthCliTest {
     }
 
     @Test
+    void rejectsProducerDeadlineAboveOneHourBeforeLoadingRun() {
+        IllegalArgumentException exception = assertThrows(IllegalArgumentException.class,
+                () -> GroundTruthCli.execute(new String[]{
+                        "produce",
+                        "--run-id", "missing-run",
+                        "--count", "1",
+                        "--producer-deadline-seconds", "3601"
+                }));
+
+        assertTrue(exception.getMessage().contains(
+                "producer-deadline-seconds must not exceed 3600"));
+    }
+
+    @Test
     void rejectsUnknownCommandOptionsBeforeOpeningKafka() {
         IllegalArgumentException exception = assertThrows(IllegalArgumentException.class,
                 () -> GroundTruthCli.execute(new String[]{
