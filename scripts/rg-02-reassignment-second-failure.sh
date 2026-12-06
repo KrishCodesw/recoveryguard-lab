@@ -9,6 +9,7 @@ JAR="ground-truth/target/ground-truth-0.1.0-SNAPSHOT.jar"
 COUNT="${RG02_RECORD_COUNT:-32000}"
 PAYLOAD_BYTES="${RG02_PAYLOAD_BYTES:-1024}"
 INTERVAL_MS="${RG02_INTERVAL_MS:-10}"
+PRODUCER_DEADLINE_SECONDS="${RG02_PRODUCER_DEADLINE_SECONDS:-900}"
 THROTTLE_BPS="${RG02_THROTTLE_BYTES_PER_SECOND:-262144}"
 HOLD_SECONDS="${RG02_FAULT_HOLD_SECONDS:-8}"
 TIMEOUT_SECONDS="${RG02_TIMEOUT_SECONDS:-300}"
@@ -27,7 +28,7 @@ FAILURE_ID="rg-02-$RUN_ID-second-broker-failure"
 [[ -n "$RUN_ID" && -n "$TOPIC" && -n "$OUTPUT_DIR" ]] || { echo "RUN_ID, TOPIC and OUTPUT_DIR are required." >&2; exit 2; }
 [[ "$RUN_ID" =~ ^[A-Za-z0-9._-]{1,80}$ && "$TOPIC" =~ ^[A-Za-z0-9._-]{1,249}$ ]] || { echo "Invalid run ID or topic." >&2; exit 2; }
 case "$OUTPUT_DIR" in runs|runs/*) ;; *) echo "OUTPUT_DIR must be under runs/." >&2; exit 2 ;; esac
-for value in "$COUNT" "$PAYLOAD_BYTES" "$THROTTLE_BPS" "$HOLD_SECONDS" "$TIMEOUT_SECONDS"; do
+for value in "$COUNT" "$PAYLOAD_BYTES" "$THROTTLE_BPS" "$HOLD_SECONDS" "$TIMEOUT_SECONDS" "$PRODUCER_DEADLINE_SECONDS"; do
   [[ "$value" =~ ^[1-9][0-9]*$ ]] || { echo "Numeric settings must be positive integers." >&2; exit 2; }
 done
 [[ "$INTERVAL_MS" =~ ^[0-9]+$ ]] || exit 2
@@ -155,6 +156,7 @@ admin kafka-topics.sh --create --topic "$TOPIC" --partitions 6 --replication-fac
 
 java -jar "$JAR_PATH" produce --output-dir "$OUTPUT_JAVA" --run-id "$RUN_ID" \
   --count "$COUNT" --payload-bytes "$PAYLOAD_BYTES" --interval-ms "$INTERVAL_MS" \
+  --producer-deadline-seconds "$PRODUCER_DEADLINE_SECONDS" \
   > "$RUN_DIR/producer.log" 2>&1 &
 producer_pid=$!
 (( INTERVAL_MS > 0 )) || {
