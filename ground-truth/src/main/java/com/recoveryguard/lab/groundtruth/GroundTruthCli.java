@@ -92,11 +92,20 @@ public final class GroundTruthCli {
             }
             case "produce" -> {
                 require(options, "run-id", "count");
+                long producerDeadlineSeconds = parsePositiveLong(
+                        options.getOrDefault("producer-deadline-seconds", "300"),
+                        "producer-deadline-seconds");
+                if (producerDeadlineSeconds > 3600) {
+                    throw new IllegalArgumentException(
+                            "producer-deadline-seconds must not exceed 3600");
+                }
+                Duration producerDeadline = Duration.ofSeconds(producerDeadlineSeconds);
                 RunStore.Run run = runStore.load(options.get("run-id"));
                 int count = parsePositiveInt(options.get("count"), "count");
                 int payloadBytes = parsePositiveInt(options.getOrDefault("payload-bytes", "256"), "payload-bytes");
                 long intervalMs = Long.parseLong(options.getOrDefault("interval-ms", "0"));
-                int confirmed = new WorkloadProducer().produce(run, count, payloadBytes, intervalMs);
+                int confirmed = new WorkloadProducer().produce(
+                        run, count, payloadBytes, intervalMs, producerDeadline);
                 ObjectNode result = JsonSupport.MAPPER.createObjectNode();
                 result.put("runId", run.runId());
                 result.put("requested", count);
@@ -202,7 +211,8 @@ public final class GroundTruthCli {
                 "controller-id", java.util.Set.of("bootstrap-servers", "timeout-ms"),
                 "create", java.util.Set.of("topic", "bootstrap-servers", "output-dir", "run-id", "description",
                         "producer-idempotence", "producer-retries"),
-                "produce", java.util.Set.of("run-id", "count", "output-dir", "payload-bytes", "interval-ms"),
+                "produce", java.util.Set.of("run-id", "count", "output-dir", "payload-bytes", "interval-ms",
+                        "producer-deadline-seconds"),
                 "produce-uncertain", java.util.Set.of("run-id", "output-dir", "toxiproxy-api",
                         "request-timeout-ms", "downstream-latency-ms", "payload-bytes"),
                 "failure-start", java.util.Set.of("run-id", "failure-id", "target", "action", "output-dir", "details"),
