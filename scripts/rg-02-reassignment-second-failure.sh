@@ -137,14 +137,23 @@ java -jar "$JAR_PATH" produce --output-dir "$OUTPUT_JAVA" --run-id "$RUN_ID" \
   --count "$COUNT" --payload-bytes "$PAYLOAD_BYTES" --interval-ms "$INTERVAL_MS" \
   > "$RUN_DIR/producer.log" 2>&1 &
 producer_pid=$!
-min_confirmed_before_reassignment=$((COUNT * 80 / 100))
-(( min_confirmed_before_reassignment > 0 )) || min_confirmed_before_reassignment=1
-(( min_confirmed_before_reassignment < COUNT )) || {
-  echo "RG-02 needs a producer batch with records both before and during reassignment." >&2
+(( INTERVAL_MS > 0 )) || {
+  echo "RG-02 requires a paced producer so it stays active during reassignment and failure." >&2
   exit 2
 }
+minimum_tail_by_fraction=$(((COUNT + 4) / 5))
+minimum_tail_by_duration=$(((HOLD_SECONDS + 20) * 1000 + INTERVAL_MS - 1))
+minimum_tail_by_duration=$((minimum_tail_by_duration / INTERVAL_MS))
+remaining_tail_records="$minimum_tail_by_fraction"
+(( minimum_tail_by_duration > remaining_tail_records )) && remaining_tail_records="$minimum_tail_by_duration"
+(( remaining_tail_records < COUNT )) || {
+  echo "Producer batch is too short for the configured fault hold. Increase RG02_RECORD_COUNT or RG02_INTERVAL_MS." >&2
+  exit 2
+}
+min_confirmed_before_reassignment=$((COUNT - remaining_tail_records))
 
 echo "Waiting for $min_confirmed_before_reassignment confirmed records before reassignment."
+echo "Reserving $remaining_tail_records producer records for reassignment and the failure window."
 deadline=$((SECONDS+TIMEOUT_SECONDS))
 while (( SECONDS<deadline )); do
   count="$(confirmed_count)"
