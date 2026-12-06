@@ -148,9 +148,18 @@ jq -e '.partitions|length==6 and all(.[];(.replicas|length)==3)' <<< "$current" 
 target="$(jq -c --arg topic "$TOPIC" --argjson brokers "$BROKERS" '
   {version:1,partitions:[.partitions[] as $p
     | {topic:$topic,partition:$p.partition,
-       replicas:[$brokers[] as $id|select(($p.replicas|index($id))==null)]}]}
+       replicas:[$brokers[] as $id|select(($p.replicas|index($id))==null)|$id]}]}
 ' <<< "$current")"
-jq -e '.partitions|length==6 and all(.[];(.replicas|length)==3)' <<< "$target" >/dev/null
+jq -e --argjson brokers "$BROKERS" '
+  .version == 1
+  and (.partitions | length) == 6
+  and all(.partitions[];
+    (.replicas | type == "array")
+    and (.replicas | length == 3)
+    and ((.replicas | unique | length) == 3)
+    and all(.replicas[]; type == "number" and ($brokers | index(.)) != null)
+  )
+' <<< "$target" >/dev/null
 printf '%s\n' "$target" | jq . > "$RUN_DIR/target-reassignment.json"
 
 echo "Executing Kafka reassignment with throttle $THROTTLE_BPS bytes/second."
