@@ -14,6 +14,7 @@ HOLD_SECONDS="${RG02_FAULT_HOLD_SECONDS:-8}"
 TIMEOUT_SECONDS="${RG02_TIMEOUT_SECONDS:-300}"
 BROKERS='[101,102,103,104,105,106]'
 INTERNAL="rg02-broker-101:19092,rg02-broker-102:19092,rg02-broker-103:19092,rg02-broker-104:19092,rg02-broker-105:19092,rg02-broker-106:19092"
+ADMIN_BOOTSTRAP="$INTERNAL"
 EXTERNAL="localhost:29101,localhost:29102,localhost:29103,localhost:29104,localhost:29105,localhost:29106"
 RUN_DIR="$OUTPUT_DIR/$RUN_ID"
 CONTAINER_RUN_DIR="/var/lib/recoveryguard-lab/$RUN_DIR"
@@ -57,7 +58,7 @@ dc() { docker compose --project-name "$PROJECT" -f docker-compose.rg02.yml "$@";
 admin() {
   local tool="$1"
   shift
-  dc exec -T rg02-controller-1 "/opt/kafka/bin/$tool" --bootstrap-server "$INTERNAL" "$@"
+  dc exec -T rg02-controller-1 "/opt/kafka/bin/$tool" --bootstrap-server "$ADMIN_BOOTSTRAP" "$@"
 }
 quorum_status() {
   dc exec -T rg02-controller-1 /opt/kafka/bin/kafka-metadata-quorum.sh \
@@ -230,6 +231,14 @@ record_state "active-before-second-failure"
 
 failed_broker="$(jq -er '.partitions[0].replicas[0]' <<< "$current")"
 failed_service="$(broker_service "$failed_broker")"
+# A stopped container may no longer resolve through Docker DNS. Keep Kafka
+# AdminClient bootstrap discovery on the five brokers that remain online.
+live_bootstrap=()
+for id in 101 102 103 104 105 106; do
+  [[ "$id" == "$failed_broker" ]] || live_bootstrap+=("rg02-broker-$id:19092")
+done
+ADMIN_BOOTSTRAP="$(IFS=,; echo "${live_bootstrap[*]}")"
+printf '%s\n' "$ADMIN_BOOTSTRAP" > "$RUN_DIR/admin-bootstrap-after-second-failure.txt"
 count_before="$(confirmed_count)"
 java -jar "$JAR_PATH" failure-start --output-dir "$OUTPUT_JAVA" --run-id "$RUN_ID" \
   --failure-id "$FAILURE_ID" --target "$failed_service" --action container-kill \
