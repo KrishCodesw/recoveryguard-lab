@@ -280,6 +280,9 @@ The current 3-broker RF=3 Lab has no spare broker for a meaningful replica-movem
 ## RG-03 — Broker log-directory failure and storage replacement
 
 **Priority:** High  
+**Status:** BLOCKED. The current Compose profile stores broker data and KRaft metadata together. It cannot isolate a data-only disk or volume failure.  
+**Infrastructure to unblock:** Configure separate broker data and metadata paths on separate mounts. Add a dedicated, faultable data volume and retain the original volume for comparison. Use a separate Kubernetes/Strimzi profile for PVC replacement tests.  
+**Owner:** Krish Jain  
 **Lab profile:** Separate-storage profile; Strimzi/PVC version is a later extension
 
 ### Real failure mechanism
@@ -484,6 +487,10 @@ These are worth testing, but they must not delay the first controlled experiment
 
 ### RG-07 — Rack or availability-zone loss
 
+**Status:** BLOCKED. The current Lab runs on one host. A local rack label does not create an independent failure domain and cannot prove an availability-zone outage.  
+**Infrastructure to unblock:** Use separate VMs or Kubernetes worker nodes in distinct physical or cloud availability zones. Set `broker.rack` from the real zone mapping and provide controlled isolation of one complete zone.  
+**Owner:** Krish Jain
+
 Use brokers with explicit `broker.rack` labels and RF=3. Remove one simulated rack and verify replica placement and data availability. A local rack label is not proof of a real availability-zone outage. Use separate VMs or a cloud/Kubernetes environment before claiming an AZ-level test.
 
 ### RG-08 — Observation gaps and short-lived state changes
@@ -491,6 +498,10 @@ Use brokers with explicit `broker.rack` labels and RF=3. Remove one simulated ra
 Run rapid leader/ISR changes between RecoveryGuard snapshots. Confirm that the timeline does not invent transitions. Measure the time between observations. If an important transition could have occurred between snapshots, the evidence must show that limitation.
 
 ### RG-09 — Transaction coordinator and transaction-state recovery
+
+**Status:** BLOCKED. The Lab has no transactional workload, transaction-outcome ledger, or coordinator failure procedure.  
+**Infrastructure to unblock:** Add an isolated Kafka profile with transactional producers, a replicated `__transaction_state` topic, controlled coordinator/broker failure injection, and an independent `read_committed` verifier that records committed, aborted, and unresolved outcomes.  
+**Owner:** Krish Jain
 
 Use transactional producers and `read_committed` verification. Fail the transaction coordinator or a broker hosting replicas of `__transaction_state`. Compare committed, aborted, and unresolved transaction outcomes. This requires a separate application-level contract and should be designed after the non-transactional ground-truth system is stable.
 
@@ -646,13 +657,13 @@ The Product test runner now removes earlier scenario topics before RG-08 and rem
 | RG-00 | Leader failure runner and independent ledger/verifier | Three clean 10,000-record repetitions; 30,000/30,000 confirmed writes preserved | Lab acceptance passed |
 | RG-01 | Sustained-load follower outage runner with Admin API controller preflight | Three clean 10,000-record repetitions; 30,000/30,000 confirmed writes preserved | Lab acceptance passed; Product integration passed for one run |
 | RG-02 | Not implemented | None | Open; requires a six-broker reassignment profile |
-| RG-03 | Not implemented | None | Open; requires separate data storage and real disk/volume failure |
+| RG-03 | Not implemented | None | BLOCKED — shared data/metadata path; requires isolated data-volume fault testing |
 | RG-04 | Not implemented | None | Open; requires at least three dedicated controllers and three brokers |
 | RG-05 | Not implemented | None | Open; requires actual ELR state and eligibility evidence |
 | RG-06 | Toxiproxy acknowledgement-uncertainty runner | Five Lab repetitions; five confirmed writes preserved and five unknown outcomes found | Lab acceptance passed; five-run Product integration is pending |
-| RG-07 | Not implemented | None | Open; a real availability-zone claim requires separate failure domains |
+| RG-07 | Not implemented | None | BLOCKED — one-host topology; requires independent VMs or cloud/Kubernetes AZs |
 | RG-08 | Short follower-outage and observation-gap runner | Five isolated runs; 75,000/75,000 confirmed writes preserved; high-frequency monitor observed ISR 3→2→3 while sparse endpoints matched | Lab acceptance passed; Product integration pending |
-| RG-09 | Not implemented | None | Open; needs transactional producer, coordinator failure, and `read_committed` verification |
+| RG-09 | Not implemented | None | BLOCKED — no transaction test infrastructure; requires transactional workload, coordinator fault injection, and independent `read_committed` verification |
 
 The current Compose topology has three combined broker/controller nodes and temporary broker storage. It cannot prove dedicated-controller quorum failure, independent data-disk failure or PVC replacement, or a real availability-zone failure. Do not report a local container stop or metadata label as a real storage or AZ failure.
 
