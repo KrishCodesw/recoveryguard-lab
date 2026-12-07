@@ -84,7 +84,7 @@ svc(){ case "$1" in 1) echo kafka-1;; 2) echo kafka-2;; 3) echo kafka-3;; *) ret
 
 echo "RG-08 preflight."
 before="$(read_state)"
-read -r leader replicas initial_isr <<< "$before"
+read -r leader _ initial_isr <<< "$before"
 [[ "$(isr_count "$initial_isr")" -eq 3 ]] || { echo "expected ISR=3; got $before" >&2; exit 1; }
 controller="$(timeout --signal=TERM 12s java -jar "$JAR_PATH" controller-id --bootstrap-servers "$BOOTSTRAP" --timeout-ms 10000)"
 follower=""
