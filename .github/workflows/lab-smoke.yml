@@ -192,3 +192,19 @@ jobs:
       - name: Stop the Kafka and Toxiproxy cluster
         if: always()
         run: docker compose down --volumes --remove-orphans
+
+  artifact-contract-proof:
+    name: Temporary proof that missing evidence fails
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Prepare an empty required evidence directory
+        run: mkdir -p "${RUNNER_TEMP}/required-evidence"
+
+      - name: Prove missing evidence fails the workflow
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: required-evidence-proof
+          path: ${{ runner.temp }}/required-evidence
+          if-no-files-found: error
