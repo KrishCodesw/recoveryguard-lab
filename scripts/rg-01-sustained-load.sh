@@ -208,7 +208,7 @@ outage_confirmed=0
 last_state="metadata unavailable"
 while (( SECONDS < deadline )); do
   if state="$(read_partition 2>/dev/null)"; then
-    read -r current_leader current_replicas current_isr <<< "$state"
+    read -r current_leader _ current_isr <<< "$state"
     last_state="$state"
     if [[ "$current_leader" == "$leader" && "$(isr_count "$current_isr")" -eq 2 ]]; then
       outage_confirmed=1
@@ -244,7 +244,7 @@ deadline=$((SECONDS + TIMEOUT_SECONDS))
 recovered=0
 while (( SECONDS < deadline )); do
   if state="$(read_partition 2>/dev/null)"; then
-    read -r current_leader current_replicas current_isr <<< "$state"
+    read -r current_leader _ current_isr <<< "$state"
     if [[ "$current_leader" != "-1" && "$(isr_count "$current_isr")" -eq 3 ]]; then
       recovered=1
       break

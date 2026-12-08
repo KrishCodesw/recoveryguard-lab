@@ -208,7 +208,7 @@ deadline=$((SECONDS + TIMEOUT_SECONDS))
 new_leader=""
 while (( SECONDS < deadline )); do
   if state="$(partition_state 2>/dev/null)"; then
-    read -r current_leader current_replicas current_isr <<< "$state"
+    read -r current_leader _ current_isr <<< "$state"
     if [[ "$current_leader" != "$leader" && "$current_leader" != "-1" ]]; then
       new_leader="$current_leader"
       break
@@ -232,7 +232,7 @@ deadline=$((SECONDS + TIMEOUT_SECONDS))
 recovered=0
 while (( SECONDS < deadline )); do
   if state="$(partition_state 2>/dev/null)"; then
-    read -r current_leader current_replicas current_isr <<< "$state"
+    read -r current_leader _ current_isr <<< "$state"
     if [[ "$current_leader" != "-1" && "$(isr_count "$current_isr")" -eq 3 ]]; then
       recovered=1
       break

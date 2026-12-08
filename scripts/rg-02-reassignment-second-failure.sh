@@ -34,7 +34,10 @@ done
 [[ "$INTERVAL_MS" =~ ^[0-9]+$ ]] || exit 2
 # Bash treats leading-zero integers as octal. Java accepts this value as decimal.
 INTERVAL_MS=$((10#$INTERVAL_MS))
-command -v jq >/dev/null && command -v timeout >/dev/null || { echo "jq and GNU timeout are required." >&2; exit 2; }
+if ! command -v jq >/dev/null 2>&1 || ! command -v timeout >/dev/null 2>&1; then
+  echo "jq and GNU timeout are required." >&2
+  exit 2
+fi
 [[ -s "$JAR" ]] || { echo "Build the independent ground-truth JAR first." >&2; exit 2; }
 
 to_java_path() {
@@ -287,7 +290,7 @@ kill -0 "$producer_pid" 2>/dev/null || { echo "Producer was not active during th
 dc start "$failed_service" > "$RUN_DIR/second-broker-restart.log"
 stopped=0
 ready=0
-for attempt in $(seq 1 90); do
+for _ in {1..90}; do
   if dc exec -T "$failed_service" /opt/kafka/bin/kafka-broker-api-versions.sh \
       --bootstrap-server "$failed_service:19092" >/dev/null 2>&1; then ready=1; break; fi
   sleep 1
@@ -361,6 +364,9 @@ jq -n --arg runId "$RUN_ID" --arg topic "$TOPIC" --arg failureService "$failed_s
   }' > "$RUN_DIR/scenario.json"
 (
   cd "$RUN_DIR"
-  find . -type f ! -name evidence.sha256 -print0 | sort -z | xargs -0 sha256sum > evidence.sha256
+  tmp_evidence="$(mktemp)"
+  trap 'rm -f "$tmp_evidence"' EXIT
+  find . -type f ! -name evidence.sha256 -print0 | sort -z | xargs -0 sha256sum > "$tmp_evidence"
+  mv "$tmp_evidence" evidence.sha256
 )
 echo "RG-02 PASS: Kafka verified throttled reassignment after a second broker failure and removed the temporary throttle."
