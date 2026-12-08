@@ -650,13 +650,40 @@ Product integration run `47519218656` passed the Product unit tests, all five RG
 
 The Product test runner now removes earlier scenario topics before RG-08 and removes each RG-08 topic after its comparison. Topic cleanup is checked and fails closed. Product CI passes on commit `8e1c41e0`. The updated integration workflow is run `47520078793` and was queued when this document was updated. Do not mark Product RG-08 integration complete until that run passes.
 
+### RG-02 — throttled reassignment and second broker failure
+
+Workflow run [47798412601](https://github.com/KrishCodesw/recoveryguard-lab/actions/runs/47798412601) completed three isolated repetitions on 2026-12-07. The retained artifact is `rg02-evidence` (artifact ID `16050209439`). An earlier main-branch run, [47628225997](https://github.com/KrishCodesw/recoveryguard-lab/actions/runs/47628225997), also completed three repetitions and retained artifact `rg02-evidence` (artifact ID `15979252529`).
+
+The validated profile used Kafka 4.4.0, three dedicated controllers, six broker-only nodes, six partitions, RF=3, min ISR=2, and a declared replication throttle of 262,144 bytes/second. Each repetition produced 32,000 records with `acks=all` and idempotence enabled.
+
+| Repetition | Run ID | Broker stopped during reassignment | Confirmed writes during failure | Preserved confirmed writes | Verifier |
+|---|---|---:|---:|---:|---|
+| 1 | `ci-rg02-47798412601-1-1` | 105 | 1,975 | 32,000 / 32,000 | `PASS` |
+| 2 | `ci-rg02-47798412601-1-2` | 101 | 1,477 | 32,000 / 32,000 | `PASS` |
+| 3 | `ci-rg02-47798412601-1-3` | 104 | 1,408 | 32,000 / 32,000 | `PASS` |
+| **Total** | **3 isolated runs** | — | **4,860** | **96,000 / 96,000** | **All pass** |
+
+For every repetition:
+
+- The manifest and `kafka-reassign-partitions.sh --execute` output record the declared throttle.
+- Kafka reported target partitions as active before and during the second broker failure. The append-only reassignment timeline records the active state, the second-broker-down state, and the later completion state.
+- The independent failure ledger records the stopped broker and a completed recovery event.
+- Kafka's reassignment verification reported all six partitions complete and cleared broker-level and topic-level throttles.
+- Final replica placement matched the recorded target. All six partitions had three replicas and three ISR members.
+- The independent verifier completed its scan. It found no missing confirmed writes, payload or location mismatches, duplicate IDs, unknown outcomes, unresolved intents, contradictory outcomes, or untracked records.
+- The post-run topology showed all six brokers healthy. The workflow's final Compose cleanup step succeeded.
+
+The artifacts contain the manifests, event ledgers, reassignment and partition-state timelines, producer logs, final placement, verifier reports, and SHA-256 evidence manifests.
+
+**Scope note:** These results close the P2 assertions above. They do not measure per-replica byte lag or prove a separate below-ingress throttle-stall subtest. Do not infer either result from this experiment.
+
 ### Scenario implementation status
 
 | Scenario | Lab implementation | Validated evidence | Current status |
 |---|---|---|---|
 | RG-00 | Leader failure runner and independent ledger/verifier | Three clean 10,000-record repetitions; 30,000/30,000 confirmed writes preserved | Lab acceptance passed |
 | RG-01 | Sustained-load follower outage runner with Admin API controller preflight | Three clean 10,000-record repetitions; 30,000/30,000 confirmed writes preserved | Lab acceptance passed; Product integration passed for one run |
-| RG-02 | Not implemented | None | Open; requires a six-broker reassignment profile |
+| RG-02 | Six-broker dedicated-controller profile; throttled reassignment runner and independent ledger/verifier | Three clean 32,000-record repetitions; 96,000/96,000 confirmed writes preserved; second broker failure during active reassignment; final target placement and throttle cleanup verified; runs [47798412601](https://github.com/KrishCodesw/recoveryguard-lab/actions/runs/47798412601) and [47628225997](https://github.com/KrishCodesw/recoveryguard-lab/actions/runs/47628225997) | Lab acceptance passed for P2 assertions; Product integration not run |
 | RG-03 | Not implemented | None | BLOCKED — shared data/metadata path; requires isolated data-volume fault testing |
 | RG-04 | Not implemented | None | Open; requires at least three dedicated controllers and three brokers |
 | RG-05 | Not implemented | None | Open; requires actual ELR state and eligibility evidence |
