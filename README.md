@@ -6,7 +6,7 @@ RecoveryGuard Lab is the controlled engineering environment used to test Kafka r
 
 The Lab contains the Kafka cluster definition, test workloads, failure-injection procedures, ground-truth recorder, and record verifier. It is not part of the RecoveryGuard product runtime.
 
-> **Environment status (2026-12-07):** Lab acceptance passed for RG-00 (three repetitions), RG-01 (three repetitions), RG-06 (five repetitions), and RG-08 (five repetitions). RG-02, RG-04, and RG-05 remain OPEN. RG-03 is BLOCKED until broker data and KRaft metadata use separate storage and a faultable data volume is available. RG-07 is BLOCKED until the Lab has independent VMs or cloud/Kubernetes availability zones. RG-09 is BLOCKED until transactional workloads, coordinator failure injection, and independent `read_committed` verification are available. Product integration status is separate from Lab acceptance. No scenario is marked complete by this status summary.
+> **Environment status (2026-12-08):** Lab acceptance passed for RG-00 (three repetitions), RG-01 (three repetitions), RG-02 (three clean repetitions; 96,000/96,000 confirmed writes preserved), RG-06 (five repetitions), and RG-08 (five repetitions). RG-04 and RG-05 remain OPEN. RG-03 is BLOCKED until broker data and KRaft metadata use separate storage and a faultable data volume is available. RG-07 is BLOCKED until the Lab has independent VMs or cloud/Kubernetes availability zones. RG-09 is BLOCKED until transactional workloads, coordinator failure injection, and independent `read_committed` verification are available. Product integration status is separate from Lab acceptance. These results are not a Product release claim.
 
 ## 1. Lab responsibilities
 
@@ -33,6 +33,7 @@ The Lab contains the Kafka cluster definition, test workloads, failure-injection
 | `docs/stage-3.6-scenario-specification.md` | Scenario catalogue, evidence requirements, and experiment plan |
 | `.github/workflows/rg00-experiment.yml` | Three isolated RG-00 leader-failure repetitions |
 | `.github/workflows/rg01-experiment.yml` | Three isolated RG-01 follower-recovery repetitions |
+| `.github/workflows/rg02-reassignment.yml` | Three isolated RG-02 throttled reassignment and second-broker-failure repetitions |
 | `.github/workflows/lab-smoke.yml` | Cluster smoke, record verification, and five RG-06 repetitions |
 | `.github/workflows/rg08-observation-gap.yml` | Five isolated RG-08 repetitions with retained evidence |
 | `.github/workflows/` | Lab build and scenario CI |
@@ -298,6 +299,23 @@ RG08_OUTAGE_HOLD_MS=750 \
 ```
 
 The runner records the fault timeline, high-frequency states, sparse states, producer ledger, independent readback, and verification report. It does not claim that RecoveryGuard observed the missing intermediate transition. The Lab-only workflow passed five clean repetitions in run [47519668838](https://github.com/KrishCodesw/recoveryguard-lab/actions/runs/47519668838). The retained artifact is `rg08-evidence-47519668838-1`. Each repetition preserved 15,000 of 15,000 confirmed writes with zero record mismatches. Product integration is a separate check and remains pending.
+
+### RG-02 — throttled reassignment and second broker failure
+
+The Lab workflow [47798412601](https://github.com/KrishCodesw/recoveryguard-lab/actions/runs/47798412601) completed three isolated repetitions. Its retained artifact is `rg02-evidence` (artifact ID `16050209439`). The earlier main-branch workflow [47628225997](https://github.com/KrishCodesw/recoveryguard-lab/actions/runs/47628225997) also completed three repetitions (artifact ID `15979252529`).
+
+Each repetition used a declared throttle of 262,144 bytes/second, recorded active reassignment during the second broker failure, completed the target placement, and passed independent verification:
+
+| Repetition | Failed broker | Confirmed writes preserved | Verifier |
+|---|---:|---:|---|
+| 1 | 105 | 32,000 / 32,000 | `PASS` |
+| 2 | 101 | 32,000 / 32,000 | `PASS` |
+| 3 | 104 | 32,000 / 32,000 | `PASS` |
+| **Total** | — | **96,000 / 96,000** | **All pass** |
+
+All six partitions matched the target replica placement and returned to three ISR members. Kafka verification cleared the temporary broker and topic throttles. The evidence artifact contains the run manifests, independent ledgers, failure events, reassignment timelines, final partition states, verifier reports, and SHA-256 manifests. All six brokers were healthy after recovery, and the workflow cleanup step succeeded.
+
+These results close the P2 assertions. They do not measure per-replica byte lag or prove a separate below-ingress throttle-stall subtest.
 
 ## 7. Record verifier results
 
