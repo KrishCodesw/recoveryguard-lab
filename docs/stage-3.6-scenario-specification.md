@@ -567,7 +567,7 @@ Stage 3.6 is complete only when:
 
 ## 11. Execution status and validated baseline
 
-The following results are from GitHub Actions on 2026-12-05. RG-00, RG-01, RG-06, and RG-08 used the three-node combined broker/controller KRaft Compose profile with Apache Kafka `apache/kafka:4.4.0`. These results apply only to this profile and the recorded workloads.
+The following Lab results are from GitHub Actions. RG-00, RG-01, RG-06, and RG-08 used the three-node combined broker/controller KRaft Compose profile with Apache Kafka `apache/kafka:4.4.0`. These results apply only to this profile and the recorded workloads. Product integration evidence is listed separately below.
 
 ### RG-00 — abrupt partition-leader failure
 
@@ -646,9 +646,9 @@ The artifact `rg08-evidence-47519668838-1` contains five manifests, event ledger
 
 ### Product integration status
 
-Product integration run `47519218656` passed the Product unit tests, all five RG-06 evidence evaluations, and one RG-01 follower-recovery check. Each RG-06 Product evaluation returned data-integrity `INCONCLUSIVE`, matching the Lab ground truth. The overall workflow failed later in the RG-08 section. The Product report contained leader changes for older RG-00, RG-01, and RG-06 topics that were still present in the shared test cluster. The Product observer correctly reported those cluster-wide changes; the RG-08 test had not isolated its observation window.
+Product integration passed five RG-06 evidence evaluations and five RG-08 comparisons. The retained runs are [47523018475](https://github.com/KrishCodesw/recoveryguard/actions/runs/47523018475) and [47612092604](https://github.com/KrishCodesw/recoveryguard/actions/runs/47612092604). The RG-06 Product evaluations returned data-integrity `INCONCLUSIVE`, matching the Lab ground truth. The five RG-08 comparisons passed. Product observed equal sparse endpoint states and did not invent the short-lived ISR transition between polls.
 
-The Product test runner now removes earlier scenario topics before RG-08 and removes each RG-08 topic after its comparison. Topic cleanup is checked and fails closed. Product CI passes on commit `8e1c41e0`. The updated integration workflow is run `47520078793` and was queued when this document was updated. Do not mark Product RG-08 integration complete until that run passes.
+These runs establish Product integration for the tested RG-06 and RG-08 paths only. They do not establish RG-02 Product integration, Product release readiness, or completion of other scenarios. Later Product main runs for P3, P4, and P5 had cancelled or failed Observer integration conclusions; those runs do not replace these retained passing RG-06/RG-08 results.
 
 ### RG-02 — throttled reassignment and second broker failure
 
@@ -687,9 +687,9 @@ The artifacts contain the manifests, event ledgers, reassignment and partition-s
 | RG-03 | Not implemented | None | BLOCKED — shared data/metadata path; requires isolated data-volume fault testing |
 | RG-04 | Not implemented | None | Open; requires at least three dedicated controllers and three brokers |
 | RG-05 | Not implemented | None | Open; requires actual ELR state and eligibility evidence |
-| RG-06 | Toxiproxy acknowledgement-uncertainty runner | Five Lab repetitions; five confirmed writes preserved and five unknown outcomes found | Lab acceptance passed; five-run Product integration is pending |
+| RG-06 | Toxiproxy acknowledgement-uncertainty runner | Five Lab repetitions; five confirmed writes preserved and five unknown outcomes found | Lab acceptance passed; five-run Product integration passed in [47523018475](https://github.com/KrishCodesw/recoveryguard/actions/runs/47523018475) and [47612092604](https://github.com/KrishCodesw/recoveryguard/actions/runs/47612092604) |
 | RG-07 | Not implemented | None | BLOCKED — one-host topology; requires independent VMs or cloud/Kubernetes AZs |
-| RG-08 | Short follower-outage and observation-gap runner | Five isolated runs; 75,000/75,000 confirmed writes preserved; high-frequency monitor observed ISR 3→2→3 while sparse endpoints matched | Lab acceptance passed; Product integration pending |
+| RG-08 | Short follower-outage and observation-gap runner | Five isolated runs; 75,000/75,000 confirmed writes preserved; high-frequency monitor observed ISR 3→2→3 while sparse endpoints matched | Lab acceptance passed; five-run Product integration passed in [47523018475](https://github.com/KrishCodesw/recoveryguard/actions/runs/47523018475) and [47612092604](https://github.com/KrishCodesw/recoveryguard/actions/runs/47612092604) |
 | RG-09 | Not implemented | None | BLOCKED — no transaction test infrastructure; requires transactional workload, coordinator fault injection, and independent `read_committed` verification |
 
 The current Compose topology has three combined broker/controller nodes and temporary broker storage. It cannot prove dedicated-controller quorum failure, independent data-disk failure or PVC replacement, or a real availability-zone failure. Do not report a local container stop or metadata label as a real storage or AZ failure.

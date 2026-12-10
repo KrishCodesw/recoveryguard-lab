@@ -6,7 +6,7 @@ RecoveryGuard Lab is the controlled engineering environment used to test Kafka r
 
 The Lab contains the Kafka cluster definition, test workloads, failure-injection procedures, ground-truth recorder, and record verifier. It is not part of the RecoveryGuard product runtime.
 
-> **Environment status (2026-12-08):** Lab acceptance passed for RG-00 (three repetitions), RG-01 (three repetitions), RG-02 (three clean repetitions; 96,000/96,000 confirmed writes preserved), RG-06 (five repetitions), and RG-08 (five repetitions). RG-04 and RG-05 remain OPEN. RG-03 is BLOCKED until broker data and KRaft metadata use separate storage and a faultable data volume is available. RG-07 is BLOCKED until the Lab has independent VMs or cloud/Kubernetes availability zones. RG-09 is BLOCKED until transactional workloads, coordinator failure injection, and independent `read_committed` verification are available. Product integration status is separate from Lab acceptance. These results are not a Product release claim.
+> **Environment status (2026-12-10):** Lab acceptance passed for RG-00 (three repetitions), RG-01 (three repetitions), RG-02 (three clean repetitions; 96,000/96,000 confirmed writes preserved), RG-06 (five repetitions), and RG-08 (five repetitions). RG-04 and RG-05 remain OPEN. RG-03 is BLOCKED until broker data and KRaft metadata use separate storage and a faultable data volume is available. RG-07 is BLOCKED until the Lab has independent VMs or cloud/Kubernetes availability zones. RG-09 is BLOCKED until transactional workloads, coordinator failure injection, and independent `read_committed` verification are available. Product integration passed five RG-06 evaluations and five RG-08 comparisons in [run 47523018475](https://github.com/KrishCodesw/recoveryguard/actions/runs/47523018475) and [run 47612092604](https://github.com/KrishCodesw/recoveryguard/actions/runs/47612092604). RG-02 Product-side comparison has not run. Lab acceptance is not a Product release claim.
 
 ## 1. Lab responsibilities
 
@@ -298,7 +298,7 @@ RG08_OUTAGE_HOLD_MS=750 \
   bash scripts/rg-08-observation-gap.sh rg08-run-001 rg08-topic-001 /tmp/rg08-output
 ```
 
-The runner records the fault timeline, high-frequency states, sparse states, producer ledger, independent readback, and verification report. It does not claim that RecoveryGuard observed the missing intermediate transition. The Lab-only workflow passed five clean repetitions in run [47519668838](https://github.com/KrishCodesw/recoveryguard-lab/actions/runs/47519668838). The retained artifact is `rg08-evidence-47519668838-1`. Each repetition preserved 15,000 of 15,000 confirmed writes with zero record mismatches. Product integration is a separate check and remains pending.
+The runner records the fault timeline, high-frequency states, sparse states, producer ledger, independent readback, and verification report. It does not claim that RecoveryGuard observed the missing intermediate transition. The Lab-only workflow passed five clean repetitions in run [47519668838](https://github.com/KrishCodesw/recoveryguard-lab/actions/runs/47519668838). The retained artifact is `rg08-evidence-47519668838-1`. Each repetition preserved 15,000 of 15,000 confirmed writes with zero record mismatches. Product integration passed all five RG-08 comparisons in [run 47523018475](https://github.com/KrishCodesw/recoveryguard/actions/runs/47523018475) and [run 47612092604](https://github.com/KrishCodesw/recoveryguard/actions/runs/47612092604).
 
 ### RG-02 — throttled reassignment and second broker failure
 
