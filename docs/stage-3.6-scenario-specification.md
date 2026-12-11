@@ -374,7 +374,7 @@ Can the Lab prove a controller-majority outage while all broker-only nodes remai
 - The three-voter quorum returns after the two controller nodes restart, and all three voters report zero follower lag.
 - The test topic returns to six partitions with RF=3 and ISR=3.
 - Every `ACK_CONFIRMED` record is present once with its expected payload hash and location.
-- Unknown producer outcomes remain unknown. They are not counted as acknowledged-write loss.
+- Unknown producer outcomes remain unknown. They are not counted as acknowledged-write loss. If unknown outcomes remain, the verifier reports INCONCLUSIVE; this is not converted into PASS or integrity failure. The run still requires zero missing confirmed writes and zero contradictory outcomes.
 - No missing confirmed write, payload mismatch, location mismatch, duplicate ID, or contradictory producer outcome is accepted.
 - Three isolated repetitions are required. Each repetition uses a separate Compose project, run ID, topic, and manifest.
 
