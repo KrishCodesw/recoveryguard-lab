@@ -33,7 +33,8 @@ The Lab contains the Kafka cluster definition, test workloads, failure-injection
 | `docs/stage-3.6-scenario-specification.md` | Scenario catalogue, evidence requirements, and experiment plan |
 | `.github/workflows/rg00-experiment.yml` | Three isolated RG-00 leader-failure repetitions |
 | `.github/workflows/rg01-experiment.yml` | Three isolated RG-01 follower-recovery repetitions |
-| `.github/workflows/rg02-reassignment.yml` | Three isolated RG-02 throttled reassignment and second-broker-failure repetitions |\n| `.github/workflows/rg04-controller-quorum-loss.yml` | Three isolated RG-04 dedicated-controller quorum-loss repetitions |
+| `.github/workflows/rg02-reassignment.yml` | Three isolated RG-02 throttled reassignment and second-broker-failure repetitions |
+| `.github/workflows/rg04-controller-quorum-loss.yml` | Three isolated RG-04 dedicated-controller quorum-loss repetitions |
 | `.github/workflows/lab-smoke.yml` | Cluster smoke, record verification, and five RG-06 repetitions |
 | `.github/workflows/rg08-observation-gap.yml` | Five isolated RG-08 repetitions with retained evidence |
 | `.github/workflows/` | Lab build and scenario CI |
