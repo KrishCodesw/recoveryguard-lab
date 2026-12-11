@@ -127,7 +127,7 @@ wait_for_quorum() {
        grep -Eq 'LeaderId:[[:space:]]*[0-9]+' <<< "$status"; then
       voters="$(sed -n 's/^CurrentVoters:[[:space:]]*//p' <<< "$status")"
       if jq -e 'length == 3 and ([.[].id] | sort == [1,2,3])' <<< "$voters" >/dev/null; then
-        printf '%s\\n' "$status"
+        printf '%s\n' "$status"
         return 0
       fi
     fi
