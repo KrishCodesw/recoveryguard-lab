@@ -155,6 +155,14 @@ echo "Starting the dedicated-controller RG-02 topology."
 dc up -d --wait --wait-timeout 300
 COMPOSE_STARTED=1
 
+java -jar "$JAR_PATH" create --output-dir "$OUTPUT_JAVA" --run-id "$RUN_ID" \
+  --topic "$TOPIC" --bootstrap-servers "$EXTERNAL" \
+  --description "RG-04 dedicated KRaft controller quorum majority loss; brokers remain running." \
+  > "$OUTPUT_DIR/reports/$RUN_ID-create.json"
+mv "$OUTPUT_DIR/reports/$RUN_ID-create.json" "$RUN_DIR/run-create.json"
+jq -e --arg id "$RUN_ID" --arg topic "$TOPIC" \
+  '.runId==$id and .topic==$topic' "$MANIFEST" >/dev/null
+
 echo "Preflight: controller-only targets, broker-only nodes, quorum and broker health."
 controller_roles_preflight
 broker_preflight
@@ -164,14 +172,6 @@ grep -Eq 'CurrentVoters:' "$RUN_DIR/controller-quorum-before.txt"
 for service in "${CONTROLLERS[@]}"; do container_running "$service"; done
 for service in "${BROKERS[@]}"; do container_running "$service"; done
 dc ps -a > "$RUN_DIR/topology-started.txt"
-
-java -jar "$JAR_PATH" create --output-dir "$OUTPUT_JAVA" --run-id "$RUN_ID" \
-  --topic "$TOPIC" --bootstrap-servers "$EXTERNAL" \
-  --description "RG-04 dedicated KRaft controller quorum majority loss; brokers remain running." \
-  > "$OUTPUT_DIR/reports/$RUN_ID-create.json"
-mv "$OUTPUT_DIR/reports/$RUN_ID-create.json" "$RUN_DIR/run-create.json"
-jq -e --arg id "$RUN_ID" --arg topic "$TOPIC" \
-  '.runId==$id and .topic==$topic' "$MANIFEST" >/dev/null
 
 admin rg02-controller-1 kafka-topics.sh --create --topic "$TOPIC" \
   --partitions 6 --replication-factor 3 --config min.insync.replicas=2 \
@@ -219,7 +219,7 @@ dc ps -a > "$RUN_DIR/topology-during-outage.txt"
 # controller cannot report a usable quorum leader.
 quorum_unavailable=0
 for _ in {1..20}; do
-  if status="$(timeout --signal=TERM 10s dc exec -T rg02-controller-1 /opt/kafka/bin/kafka-metadata-quorum.sh --bootstrap-controller rg02-controller-1:9093 describe --status 2>&1)"; then
+  if status="$(timeout --signal=TERM 10s docker compose --project-name "$PROJECT" -f docker-compose.rg02.yml exec -T rg02-controller-1 /opt/kafka/bin/kafka-metadata-quorum.sh --bootstrap-controller rg02-controller-1:9093 describe --status 2>&1)"; then
     printf '%s\n' "$status" >> "$RUN_DIR/controller-quorum-during-outage.log"
     if grep -Eq 'LeaderId:[[:space:]]*-1' <<< "$status"; then quorum_unavailable=1; break; fi
   else
