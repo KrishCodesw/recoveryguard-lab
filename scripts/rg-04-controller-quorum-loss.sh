@@ -242,7 +242,7 @@ timeout --signal=TERM 20s docker compose --project-name "$PROJECT" -f docker-com
   echo "Metadata mutation succeeded while two controller voters were stopped; quorum loss was not proven." >&2
   exit 1
 }
-printf "metadata_probe_exit=%s\\n" "$probe_status" > "$RUN_DIR/quorum-metadata-probe-status.txt"
+printf "%s" "metadata_probe_exit=$probe_status" > "$RUN_DIR/quorum-metadata-probe-status.txt"
 quorum_status > "$RUN_DIR/controller-quorum-during-outage.log" 2>&1 || true
 
 echo "Controller majority is down. Brokers must remain healthy for the full hold."
