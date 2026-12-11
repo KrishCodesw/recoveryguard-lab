@@ -53,8 +53,8 @@ jobs:
 
       - name: Prepare writable evidence directory
         run: |
-          mkdir -p runs
-          chmod 0777 runs
+          mkdir -p runs "$RG02_OUTPUT"
+          chmod 0777 runs "$RG02_OUTPUT"
 
       - name: Start dedicated controllers and broker-only nodes
         run: docker compose -p "$RG02_COMPOSE_PROJECT" -f docker-compose.rg02.yml up -d --wait --wait-timeout 300

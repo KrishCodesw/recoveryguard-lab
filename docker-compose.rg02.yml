@@ -12,9 +12,8 @@ services:
       KAFKA_LOG_DIRS: /tmp/kraft-controller-logs
       KAFKA_HEAP_OPTS: -Xms256m -Xmx256m
       CLUSTER_ID: "4L6g3nShT-eMCtK--X86sw"
-    tmpfs:
-      - /tmp/kraft-controller-logs:rw,size=512m,uid=1000,gid=1000,mode=1777
     volumes:
+      - rg02-controller-1-data:/tmp/kraft-controller-logs
       - ./runs:/var/lib/recoveryguard-lab/runs:rw
     healthcheck:
       test: ["CMD-SHELL", "bash -c '</dev/tcp/localhost/9093'"]
@@ -36,9 +35,8 @@ services:
       KAFKA_LOG_DIRS: /tmp/kraft-controller-logs
       KAFKA_HEAP_OPTS: -Xms256m -Xmx256m
       CLUSTER_ID: "4L6g3nShT-eMCtK--X86sw"
-    tmpfs:
-      - /tmp/kraft-controller-logs:rw,size=512m,uid=1000,gid=1000,mode=1777
     volumes:
+      - rg02-controller-2-data:/tmp/kraft-controller-logs
       - ./runs:/var/lib/recoveryguard-lab/runs:rw
     healthcheck:
       test: ["CMD-SHELL", "bash -c '</dev/tcp/localhost/9093'"]
@@ -60,9 +58,8 @@ services:
       KAFKA_LOG_DIRS: /tmp/kraft-controller-logs
       KAFKA_HEAP_OPTS: -Xms256m -Xmx256m
       CLUSTER_ID: "4L6g3nShT-eMCtK--X86sw"
-    tmpfs:
-      - /tmp/kraft-controller-logs:rw,size=512m,uid=1000,gid=1000,mode=1777
     volumes:
+      - rg02-controller-3-data:/tmp/kraft-controller-logs
       - ./runs:/var/lib/recoveryguard-lab/runs:rw
     healthcheck:
       test: ["CMD-SHELL", "bash -c '</dev/tcp/localhost/9093'"]
@@ -334,3 +331,26 @@ services:
       timeout: 5s
       retries: 30
       start_period: 30s
+
+# Controller metadata logs must survive container stop/start during RG-04.
+# These named volumes are scoped to the Compose project and are removed by
+# the Lab runner's explicit "down --volumes" cleanup.
+volumes:
+  rg02-controller-1-data:
+    driver: local
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: uid=1000,gid=1000,mode=1777,size=1g
+  rg02-controller-2-data:
+    driver: local
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: uid=1000,gid=1000,mode=1777,size=1g
+  rg02-controller-3-data:
+    driver: local
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: uid=1000,gid=1000,mode=1777,size=1g
