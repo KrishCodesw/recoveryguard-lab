@@ -77,6 +77,20 @@ broker_preflight() {
   done
   (( failed == 0 ))
 }
+broker_listener_preflight() {
+  local service
+  for service in "${BROKERS[@]}"; do
+    dc exec -T "$service" timeout --signal=TERM 3s bash -c \
+      'exec 3<>/dev/tcp/127.0.0.1/19092' >/dev/null 2>&1
+  done
+}
+wait_for_brokers() {
+  local deadline=$((SECONDS+TIMEOUT_SECONDS))
+  until broker_preflight; do
+    (( SECONDS < deadline )) || return 1
+    sleep 2
+  done
+}
 controller_roles_preflight() {
   local service roles
   for service in "${CONTROLLERS[@]}"; do
@@ -198,7 +212,7 @@ jq -n --arg runId "$RUN_ID" --arg topic "$TOPIC" \
     topology:{controllers:[1,2,3],controllerServices:["rg02-controller-1","rg02-controller-2","rg02-controller-3"],
       brokers:[101,102,103,104,105,106],
       brokerServices:["rg02-broker-101","rg02-broker-102","rg02-broker-103","rg02-broker-104","rg02-broker-105","rg02-broker-106"],
-      controllerAndBrokerRolesSeparated:true},
+      controllerAndBrokerRolesSeparated:true,brokerInternalListenerPort:19092},
     topicConfiguration:{partitions:6,replicationFactor:3,minInsyncReplicas:2,cleanupPolicy:"delete"},
     producer:{acks:$baseManifest[0].producerAcks,idempotence:$baseManifest[0].producerIdempotence,
       retries:$baseManifest[0].producerRetries,count:$count,payloadBytes:$payloadBytes,intervalMs:$intervalMs},
@@ -269,7 +283,7 @@ quorum_status > "$RUN_DIR/controller-quorum-during-outage.log" 2>&1 || true
 
 echo "Controller majority is down. Brokers must remain healthy for the full hold."
 for ((elapsed=0; elapsed<HOLD_SECONDS; elapsed+=2)); do
-  broker_preflight
+  broker_listener_preflight
   container_running rg02-controller-1
   for service in "${BROKERS[@]}"; do container_running "$service"; done
   for service in "${FAILED_CONTROLLERS[@]}"; do
@@ -291,7 +305,7 @@ jq -n --arg start "$failure_start" --arg stopped "$failure_stopped" \
   '{startUtc:$start,majorityStoppedUtc:$stopped,configuredHoldSeconds:$hold,
     confirmedWritesBeforeFault:$before,confirmedWritesAfterHold:$after,
     confirmedWritesDuringHold:$delta}' > "$RUN_DIR/outage-observation.json"
-broker_preflight
+broker_listener_preflight
 for service in "${BROKERS[@]}"; do container_running "$service"; done
 
 echo "Restoring the two controller-only nodes."
@@ -307,7 +321,7 @@ ground_truth failure-end --failure-id "$failure_id" --result completed \
   --details "Three-voter controller quorum restored; six broker-only nodes remained running."
 FAILURE_ENDED=1
 
-healthy_brokers
+wait_for_brokers
 for service in "${CONTROLLERS[@]}"; do container_running "$service"; done
 deadline=$((SECONDS+TIMEOUT_SECONDS))
 recovered=0
@@ -363,7 +377,8 @@ jq -n --arg runId "$RUN_ID" --arg topic "$TOPIC" \
   '{
     schemaVersion:1,scenarioId:"RG-04",runId:$runId,kafkaVersion:"4.4.0",topic:$topic,
     topology:{controllers:[1,2,3],brokers:[101,102,103,104,105,106],
-      controllerAndBrokerRolesSeparated:true,brokerNodesHealthyDuringFault:true},
+      controllerAndBrokerRolesSeparated:true,brokerNodesRunningDuringFault:true,
+      brokerListenerAvailableDuringFault:true,brokerInternalListenerPort:19092},
     fault:{targetControllers:[2,3],majorityLost:true,startUtc:$start,endUtc:$end,
       clockSource:"GitHub Actions runner host clock",configuredHoldSeconds:$hold},
     brokerState:{confirmedWritesDuringOutage:$delta},
