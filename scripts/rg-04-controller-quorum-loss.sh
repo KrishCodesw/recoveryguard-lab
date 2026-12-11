@@ -39,9 +39,10 @@ case "$OUTPUT_DIR" in runs|runs/*) ;; *) echo "OUTPUT_DIR must be under runs/." 
 for value in "$COUNT" "$PAYLOAD_BYTES" "$INTERVAL_MS" "$HOLD_SECONDS" "$TIMEOUT_SECONDS"; do
   [[ "$value" =~ ^[1-9][0-9]*$ ]] || { echo "Numeric settings must be positive integers." >&2; exit 2; }
 done
-command -v jq >/dev/null && command -v timeout >/dev/null || {
-  echo "jq and GNU timeout are required." >&2; exit 2;
-}
+if ! command -v jq >/dev/null 2>&1 || ! command -v timeout >/dev/null 2>&1; then
+  echo "jq and GNU timeout are required." >&2
+  exit 2
+fi
 [[ -s "$JAR" ]] || { echo "Build the ground-truth JAR first." >&2; exit 2; }
 [[ ! -e "$RUN_DIR" ]] || { echo "Run output already exists: $RUN_DIR" >&2; exit 2; }
 
@@ -225,7 +226,10 @@ printf '%s\n' "$failure_start" > "$RUN_DIR/fault-start-utc.txt"
 printf '%s\n' "$failure_stopped" > "$RUN_DIR/fault-majority-stopped-utc.txt"
 
 for service in "${FAILED_CONTROLLERS[@]}"; do
-  ! container_running "$service"
+  if container_running "$service"; then
+    echo "Controller target is still running: $service" >&2
+    exit 1
+  fi
 done
 container_running rg02-controller-1
 healthy_brokers
@@ -249,9 +253,14 @@ echo "Controller majority is down. Brokers must remain healthy for the full hold
 for ((elapsed=0; elapsed<HOLD_SECONDS; elapsed+=2)); do
   healthy_brokers
   for service in "${BROKERS[@]}"; do container_running "$service"; done
-  for service in "${FAILED_CONTROLLERS[@]}"; do ! container_running "$service"; done
+  for service in "${FAILED_CONTROLLERS[@]}"; do
+    if container_running "$service"; then
+      echo "Controller target restarted during the outage: $service" >&2
+      exit 1
+    fi
+  done
   remaining=$((HOLD_SECONDS-elapsed))
-  (( remaining > 2 )) && sleep 2 || sleep "$remaining"
+  if (( remaining > 2 )); then sleep 2; else sleep "$remaining"; fi
 done
 outage_confirmed_after="$(confirmed_count)"
 tail -n "+$((ledger_lines_before+1))" "$LEDGER" | jq -s '[.[] | select(.eventType=="ACK_CONFIRMED" or .eventType=="OUTCOME_UNKNOWN")]' > "$RUN_DIR/producer-outcomes-during-outage-events.json"
