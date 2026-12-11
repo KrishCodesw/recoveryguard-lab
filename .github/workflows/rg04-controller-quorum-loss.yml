@@ -46,8 +46,15 @@ jobs:
       - name: Validate dedicated-controller topology
         run: docker compose -p rg04-preflight -f docker-compose.rg02.yml config --quiet
 
-      - name: Validate RG-04 runner syntax
-        run: bash -n scripts/rg-04-controller-quorum-loss.sh
+      - name: Install ShellCheck
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes shellcheck
+
+      - name: Validate RG-04 runner syntax and lint
+        run: |
+          bash -n scripts/rg-04-controller-quorum-loss.sh
+          shellcheck scripts/rg-04-controller-quorum-loss.sh
 
       - name: Prepare retained evidence directory
         run: |
@@ -88,5 +95,11 @@ jobs:
 
       - name: Show dedicated-controller logs on failure
         if: failure()
-        run: docker compose -p "recoveryguard-rg04-ci-rg04" -f docker-compose.rg02.yml logs --no-color || true
+        shell: bash
+        run: |
+          for attempt in 1 2 3; do
+            run_id="ci-rg04-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${attempt}"
+            project="recoveryguard-rg04-${run_id}"
+            docker compose --project-name "$project" -f docker-compose.rg02.yml logs --no-color || true
+          done
 
