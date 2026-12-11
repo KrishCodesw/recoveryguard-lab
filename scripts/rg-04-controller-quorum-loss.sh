@@ -253,6 +253,7 @@ quorum_status > "$RUN_DIR/controller-quorum-during-outage.log" 2>&1 || true
 echo "Controller majority is down. Brokers must remain healthy for the full hold."
 for ((elapsed=0; elapsed<HOLD_SECONDS; elapsed+=2)); do
   healthy_brokers
+  container_running rg02-controller-1
   for service in "${BROKERS[@]}"; do container_running "$service"; done
   for service in "${FAILED_CONTROLLERS[@]}"; do
     if container_running "$service"; then
