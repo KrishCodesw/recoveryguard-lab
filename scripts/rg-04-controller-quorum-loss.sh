@@ -111,7 +111,9 @@ wait_for_quorum() {
   while (( SECONDS < deadline )); do
     if status="$(quorum_status 2>/dev/null)" &&
        grep -Eq 'LeaderId:[[:space:]]*[0-9]+' <<< "$status" &&
-       grep -Eq 'CurrentVoters:[[:space:]]*\[[^]]*1[^]]*2[^]]*3|CurrentVoters:[[:space:]]*\[[^]]*1[^]]*3[^]]*2|CurrentVoters:[[:space:]]*\[[^]]*2[^]]*1[^]]*3|CurrentVoters:[[:space:]]*\[[^]]*2[^]]*3[^]]*1|CurrentVoters:[[:space:]]*\[[^]]*3[^]]*1[^]]*2|CurrentVoters:[[:space:]]*\[[^]]*3[^]]*2[^]]*1' <<< "$status"; then
+       grep -Eq '"id":[[:space:]]*1[,}]' <<< "$status" &&
+       grep -Eq '"id":[[:space:]]*2[,}]' <<< "$status" &&
+       grep -Eq '"id":[[:space:]]*3[,}]' <<< "$status"; then
       printf '%s\n' "$status"
       return 0
     fi
