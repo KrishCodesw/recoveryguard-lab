@@ -389,6 +389,8 @@ Can the Lab prove a controller-majority outage while all broker-only nodes remai
 
 ### Lab limitation
 
+The RG-02 profile uses project-scoped named volumes for controller metadata logs. This is required because stopping a container clears tmpfs data. Each run uses a unique Compose project and removes its volumes only after recovery is verified.
+
 During the outage, broker liveness is checked through process state and TCP listener reachability. Full broker API health is checked before and after the fault. This is a local container experiment. It isolates Kafka process roles, but it does not simulate independent physical hosts, power domains, or availability zones.
 
 ---
