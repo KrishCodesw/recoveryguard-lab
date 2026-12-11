@@ -68,7 +68,7 @@ broker_preflight() {
   local service pid failed=0
   local -a pids=()
   for service in "${BROKERS[@]}"; do
-    dc exec -T "$service" /opt/kafka/bin/kafka-broker-api-versions.sh \
+    dc exec -T "$service" timeout --signal=TERM 10s /opt/kafka/bin/kafka-broker-api-versions.sh \
       --bootstrap-server "$service:19092" >/dev/null 2>&1 &
     pids+=("$!")
   done
