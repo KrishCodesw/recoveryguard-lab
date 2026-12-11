@@ -358,7 +358,7 @@ Can the Lab prove a controller-majority outage while all broker-only nodes remai
 4. Stop two controller-only services. Do not stop or restart any broker.
 5. Confirm both target controllers are stopped and all six broker-only nodes remain healthy.
 6. Attempt a metadata mutation through the remaining controller. It must fail while the majority is unavailable. Retain the command output.
-7. Keep the producer active during the configured quorum-outage hold. Record the producer ledger events added during this window.
+7. Keep the producer workload running across the fault. Record all producer ledger events added during the quorum-outage window. The process may finish during the outage; this is not a failure if all requested intents and outcomes are retained.
 8. Keep `ACK_CONFIRMED` as confirmed. Keep `OUTCOME_UNKNOWN` and unresolved intents unknown. Do not infer a failed write from a timeout.
 9. Record the fault end after the three-voter quorum is restored.
 10. Verify all six broker nodes, controller quorum, topic metadata, and ISR recovery.
