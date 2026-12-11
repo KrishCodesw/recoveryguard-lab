@@ -305,7 +305,7 @@ jq -n --arg start "$failure_start" --arg stopped "$failure_stopped" \
   --argjson after "$outage_confirmed_after" --argjson delta "$outage_confirmed_delta" \
   '{startUtc:$start,majorityStoppedUtc:$stopped,configuredHoldSeconds:$hold,
     confirmedWritesBeforeFault:$before,confirmedWritesAfterHold:$after,
-    confirmedWritesDuringHold:$delta}' > "$RUN_DIR/outage-observation.json"
+    confirmedWritesDuringOutage:$delta}' > "$RUN_DIR/outage-observation.json"
 broker_listener_preflight
 for service in "${BROKERS[@]}"; do container_running "$service"; done
 
