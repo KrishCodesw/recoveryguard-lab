@@ -6,7 +6,7 @@ RecoveryGuard Lab is the controlled engineering environment used to test Kafka r
 
 The Lab contains the Kafka cluster definition, test workloads, failure-injection procedures, ground-truth recorder, and record verifier. It is not part of the RecoveryGuard product runtime.
 
-> **Environment status (2026-12-10):** Lab acceptance passed for RG-00 (three repetitions), RG-01 (three repetitions), RG-02 (three clean repetitions; 96,000/96,000 confirmed writes preserved), RG-06 (five repetitions), and RG-08 (five repetitions). RG-04 and RG-05 remain OPEN. RG-03 is BLOCKED until broker data and KRaft metadata use separate storage and a faultable data volume is available. RG-07 is BLOCKED until the Lab has independent VMs or cloud/Kubernetes availability zones. RG-09 is BLOCKED until transactional workloads, coordinator failure injection, and independent `read_committed` verification are available. Product integration passed five RG-06 evaluations and five RG-08 comparisons in [run 47523018475](https://github.com/KrishCodesw/recoveryguard/actions/runs/47523018475) and [run 47612092604](https://github.com/KrishCodesw/recoveryguard/actions/runs/47612092604). RG-02 Product-side comparison has not run. Lab acceptance is not a Product release claim.
+> **Environment status (2026-12-10):** Lab acceptance passed for RG-00 (three repetitions), RG-01 (three repetitions), RG-02 (three clean repetitions; 96,000/96,000 confirmed writes preserved), RG-06 (five repetitions), and RG-08 (five repetitions). RG-04 P7 implementation is added; its three-run CI acceptance is pending. RG-05 remains OPEN. RG-03 is BLOCKED until broker data and KRaft metadata use separate storage and a faultable data volume is available. RG-07 is BLOCKED until the Lab has independent VMs or cloud/Kubernetes availability zones. RG-09 is BLOCKED until transactional workloads, coordinator failure injection, and independent `read_committed` verification are available. Product integration passed five RG-06 evaluations and five RG-08 comparisons in [run 47523018475](https://github.com/KrishCodesw/recoveryguard/actions/runs/47523018475) and [run 47612092604](https://github.com/KrishCodesw/recoveryguard/actions/runs/47612092604). RG-02 Product-side comparison has not run. Lab acceptance is not a Product release claim.
 
 ## 1. Lab responsibilities
 
@@ -33,7 +33,7 @@ The Lab contains the Kafka cluster definition, test workloads, failure-injection
 | `docs/stage-3.6-scenario-specification.md` | Scenario catalogue, evidence requirements, and experiment plan |
 | `.github/workflows/rg00-experiment.yml` | Three isolated RG-00 leader-failure repetitions |
 | `.github/workflows/rg01-experiment.yml` | Three isolated RG-01 follower-recovery repetitions |
-| `.github/workflows/rg02-reassignment.yml` | Three isolated RG-02 throttled reassignment and second-broker-failure repetitions |
+| `.github/workflows/rg02-reassignment.yml` | Three isolated RG-02 throttled reassignment and second-broker-failure repetitions |\n| `.github/workflows/rg04-controller-quorum-loss.yml` | Three isolated RG-04 dedicated-controller quorum-loss repetitions |
 | `.github/workflows/lab-smoke.yml` | Cluster smoke, record verification, and five RG-06 repetitions |
 | `.github/workflows/rg08-observation-gap.yml` | Five isolated RG-08 repetitions with retained evidence |
 | `.github/workflows/` | Lab build and scenario CI |
@@ -316,6 +316,31 @@ Each repetition used a declared throttle of 262,144 bytes/second, recorded activ
 All six partitions matched the target replica placement and returned to three ISR members. Kafka verification cleared the temporary broker and topic throttles. The evidence artifact contains the run manifests, independent ledgers, failure events, reassignment timelines, final partition states, verifier reports, and SHA-256 manifests. All six brokers were healthy after recovery, and the workflow cleanup step succeeded.
 
 These results close the P2 assertions. They do not measure per-replica byte lag or prove a separate below-ingress throttle-stall subtest.
+
+## 6.4 RG-04: KRaft controller quorum loss
+
+RG-04 uses the dedicated-controller profile in `docker-compose.rg02.yml`: three controller-only nodes and six broker-only nodes. The runner checks process roles, the initial three-voter quorum, and all broker health before it stops two controllers. It does not use the three-node combined profile.
+
+The run keeps the producer active during the controller outage. It records producer ledger events during the outage and keeps `OUTCOME_UNKNOWN` separate from `ACK_CONFIRMED`. It also tests a metadata mutation through the remaining controller. That mutation must fail while the controller majority is down. The runner then restores both controllers, checks quorum and partition ISR recovery, and verifies the confirmed-write ledger.
+
+Run three repetitions through the GitHub Actions workflow. For a local run, build the ground-truth module and use a unique run ID and topic:
+
+```bash
+mvn --batch-mode --no-transfer-progress -f ground-truth/pom.xml clean verify
+mkdir -p runs
+chmod 0777 runs
+
+RG04_RECORD_COUNT=5000 \
+RG04_PAYLOAD_BYTES=512 \
+RG04_INTERVAL_MS=10 \
+RG04_QUORUM_OUTAGE_SECONDS=12 \
+  bash scripts/rg-04-controller-quorum-loss.sh \
+    rg04-local-001 rg04-local-topic-001 runs/rg04-local
+```
+
+The runner creates the manifest and ledger for the run. It retains the fault clock, controller status, broker topology snapshots, metadata-probe output, producer outcomes during the outage, verifier report, evidence bundle, and SHA-256 manifest. It attempts to restore all controllers before it removes the Compose project. If it cannot confirm quorum and broker health, it leaves the topology running and reports the cleanup warning.
+
+**Acceptance status:** P7 implementation and workflow are present. Do not mark RG-04 accepted until three isolated repetitions pass and their workflow run and artifact links are added to the scenario specification.
 
 ## 7. Record verifier results
 
