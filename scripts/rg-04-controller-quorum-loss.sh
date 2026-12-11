@@ -154,7 +154,6 @@ trap cleanup EXIT
 echo "Starting the dedicated-controller RG-02 topology."
 dc up -d --wait --wait-timeout 300
 COMPOSE_STARTED=1
-dc ps -a > "$RUN_DIR/topology-started.txt" 2>/dev/null || true
 
 echo "Preflight: controller-only targets, broker-only nodes, quorum and broker health."
 controller_roles_preflight
@@ -164,6 +163,7 @@ grep -Eq 'LeaderId:[[:space:]]*[0-9]+' "$RUN_DIR/controller-quorum-before.txt"
 grep -Eq 'CurrentVoters:' "$RUN_DIR/controller-quorum-before.txt"
 for service in "${CONTROLLERS[@]}"; do container_running "$service"; done
 for service in "${BROKERS[@]}"; do container_running "$service"; done
+dc ps -a > "$RUN_DIR/topology-started.txt"
 
 java -jar "$JAR_PATH" create --output-dir "$OUTPUT_JAVA" --run-id "$RUN_ID" \
   --topic "$TOPIC" --bootstrap-servers "$EXTERNAL" \
@@ -215,7 +215,24 @@ done
 container_running rg02-controller-1
 healthy_brokers
 dc ps -a > "$RUN_DIR/topology-during-outage.txt"
-quorum_status > "$RUN_DIR/controller-quorum-during-outage.txt" 2>&1 || true
+# Two of three controller voters are stopped. Confirm the remaining
+# controller cannot report a usable quorum leader.
+quorum_unavailable=0
+for _ in {1..20}; do
+  if status="$(timeout --signal=TERM 10s dc exec -T rg02-controller-1 /opt/kafka/bin/kafka-metadata-quorum.sh --bootstrap-controller rg02-controller-1:9093 describe --status 2>&1)"; then
+    printf '%s\n' "$status" >> "$RUN_DIR/controller-quorum-during-outage.log"
+    if grep -Eq 'LeaderId:[[:space:]]*-1' <<< "$status"; then quorum_unavailable=1; break; fi
+  else
+    printf '%s\n' "$status" >> "$RUN_DIR/controller-quorum-during-outage.log"
+    quorum_unavailable=1
+    break
+  fi
+  sleep 2
+done
+[[ "$quorum_unavailable" -eq 1 ]] || {
+  echo "Could not confirm controller quorum unavailability after stopping the majority." >&2
+  exit 1
+}
 
 echo "Controller majority is down. Brokers must remain healthy for the full hold."
 outage_confirmed_before="$(confirmed_count)"
@@ -271,10 +288,22 @@ done
 admin rg02-controller-1 kafka-topics.sh --describe --topic "$TOPIC" > "$RUN_DIR/topic-after.txt"
 dc ps -a > "$RUN_DIR/topology-after.txt"
 
-wait "$PRODUCER_PID"
+producer_exit=0
+wait "$PRODUCER_PID" || producer_exit=$?
 PRODUCER_PID=""
+# A producer exit code of 1 means some outcomes were not confirmed. Keep them
+# unknown in the ledger and use independent readback to classify them.
+[[ "$producer_exit" -eq 0 || "$producer_exit" -eq 1 ]] || {
+  echo "Producer failed with unexpected exit code $producer_exit." >&2
+  exit "$producer_exit"
+}
+verify_exit=0
 java -jar "$JAR_PATH" verify --output-dir "$OUTPUT_JAVA" --run-id "$RUN_ID" \
-  --report "$REPORT_JAVA" --evidence-bundle "$BUNDLE_JAVA" --timeout-ms 120000
+  --report "$REPORT_JAVA" --evidence-bundle "$BUNDLE_JAVA" --timeout-ms 120000 || verify_exit=$?
+[[ "$verify_exit" -eq 0 || "$verify_exit" -eq 1 ]] || {
+  echo "Ground-truth verifier failed with exit code $verify_exit." >&2
+  exit "$verify_exit"
+}
 jq -e '
   (.status=="PASS" or .status=="INCONCLUSIVE")
   and .scanComplete==true
