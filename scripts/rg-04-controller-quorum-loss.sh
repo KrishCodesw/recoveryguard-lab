@@ -199,6 +199,7 @@ grep -Eq 'LeaderId:[[:space:]]*[0-9]+' "$RUN_DIR/controller-quorum-before.txt"
 grep -Eq 'CurrentVoters:.*1.*2.*3' "$RUN_DIR/controller-quorum-before.txt"
 for service in "${CONTROLLERS[@]}"; do container_running "$service"; done
 for service in "${BROKERS[@]}"; do container_running "$service"; done
+broker_listener_preflight
 dc ps -a > "$RUN_DIR/topology-started.txt"
 
 jq -n --arg runId "$RUN_ID" --arg topic "$TOPIC" \
@@ -380,8 +381,8 @@ jq -n --arg runId "$RUN_ID" --arg topic "$TOPIC" \
       controllerAndBrokerRolesSeparated:true,brokerNodesRunningDuringFault:true,
       brokerListenerAvailableDuringFault:true,brokerInternalListenerPort:19092},
     fault:{targetControllers:[2,3],majorityLost:true,startUtc:$start,endUtc:$end,
-      clockSource:"GitHub Actions runner host clock",configuredHoldSeconds:$hold},
-    brokerState:{confirmedWritesDuringOutage:$delta},
+      clockSource:"Lab runner host clock",configuredHoldSeconds:$hold},
+    brokerState:{confirmedWritesDuringOutage:$delta,listenerProbe:"TCP connect to each broker INTERNAL listener",listenerPort:19092},
     producerOutcomesDuringOutage:$outcomes[0],
     independentVerification:$report[0]
   }' > "$RUN_DIR/scenario.json"
