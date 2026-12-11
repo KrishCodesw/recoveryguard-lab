@@ -234,9 +234,9 @@ ground_truth failure-start --failure-id "$failure_id" --target "rg02-controller-
   --action "docker-compose-kill-controller-only" \
   --details "Stop two dedicated controller-only nodes. Six broker-only nodes remain running."
 FAILURE_STARTED=1
-dc kill "${FAILED_CONTROLLERS[@]}" > "$RUN_DIR/controller-stop.log"
 outage_confirmed_before="$(confirmed_count)"
 ledger_lines_before="$(wc -l < "$LEDGER")"
+dc kill "${FAILED_CONTROLLERS[@]}" > "$RUN_DIR/controller-stop.log"
 failure_stopped="$(record_clock controller-majority-stopped)"
 printf '%s\n' "$failure_start" > "$RUN_DIR/fault-start-utc.txt"
 printf '%s\n' "$failure_stopped" > "$RUN_DIR/fault-majority-stopped-utc.txt"
@@ -280,14 +280,14 @@ for ((elapsed=0; elapsed<HOLD_SECONDS; elapsed+=2)); do
   if (( remaining > 2 )); then sleep 2; else sleep "$remaining"; fi
 done
 outage_confirmed_after="$(confirmed_count)"
-tail -n "+$((ledger_lines_before+1))" "$LEDGER" | jq -s '[.[] | select(.eventType=="ACK_CONFIRMED" or .eventType=="OUTCOME_UNKNOWN")]' > "$RUN_DIR/producer-outcomes-during-outage-events.json"
+tail -n "+$((ledger_lines_before+1))" "$LEDGER" | jq -s '[.[] | select(.eventType=="ACK_CONFIRMED" or .eventType=="OUTCOME_UNKNOWN" or .eventType=="SEND_ERROR")]' > "$RUN_DIR/producer-outcomes-during-outage-events.json"
 jq 'group_by(.eventType)|map({eventType:.[0].eventType,count:length})' "$RUN_DIR/producer-outcomes-during-outage-events.json" > "$RUN_DIR/producer-outcomes-during-outage.json"
 outage_confirmed_delta=$((outage_confirmed_after-outage_confirmed_before))
 jq -n --arg start "$failure_start" --arg stopped "$failure_stopped" \
   --argjson hold "$HOLD_SECONDS" --argjson before "$outage_confirmed_before" \
   --argjson after "$outage_confirmed_after" --argjson delta "$outage_confirmed_delta" \
   '{startUtc:$start,majorityStoppedUtc:$stopped,configuredHoldSeconds:$hold,
-    confirmedWritesBeforeHold:$before,confirmedWritesAfterHold:$after,
+    confirmedWritesBeforeFault:$before,confirmedWritesAfterHold:$after,
     confirmedWritesDuringHold:$delta}' > "$RUN_DIR/outage-observation.json"
 broker_preflight
 for service in "${BROKERS[@]}"; do container_running "$service"; done
