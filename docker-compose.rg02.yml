@@ -337,5 +337,20 @@ services:
 # the Lab runner's explicit "down --volumes" cleanup.
 volumes:
   rg02-controller-1-data:
+    driver: local
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: uid=1000,gid=1000,mode=1777,size=1g
   rg02-controller-2-data:
+    driver: local
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: uid=1000,gid=1000,mode=1777,size=1g
   rg02-controller-3-data:
+    driver: local
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: uid=1000,gid=1000,mode=1777,size=1g
