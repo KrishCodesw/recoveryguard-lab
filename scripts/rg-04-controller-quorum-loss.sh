@@ -255,7 +255,7 @@ for ((elapsed=0; elapsed<HOLD_SECONDS; elapsed+=2)); do
 done
 outage_confirmed_after="$(confirmed_count)"
 tail -n "+$((ledger_lines_before+1))" "$LEDGER" | jq -s '[.[] | select(.eventType=="ACK_CONFIRMED" or .eventType=="OUTCOME_UNKNOWN")]' > "$RUN_DIR/producer-outcomes-during-outage-events.json"
-jq -s 'group_by(.eventType)|map({eventType:.[0].eventType,count:length})' "$RUN_DIR/producer-outcomes-during-outage-events.json" > "$RUN_DIR/producer-outcomes-during-outage.json"
+jq 'group_by(.eventType)|map({eventType:.[0].eventType,count:length})' "$RUN_DIR/producer-outcomes-during-outage-events.json" > "$RUN_DIR/producer-outcomes-during-outage.json"
 outage_confirmed_delta=$((outage_confirmed_after-outage_confirmed_before))
 jq -n --arg start "$failure_start" --arg stopped "$failure_stopped" \
   --argjson hold "$HOLD_SECONDS" --argjson before "$outage_confirmed_before" \
