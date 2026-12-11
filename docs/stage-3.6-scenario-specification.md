@@ -327,47 +327,69 @@ The current Compose profile puts the KRaft metadata log in the first broker log 
 ## RG-04 — KRaft controller quorum loss while brokers are otherwise healthy
 
 **Priority:** High  
-**Lab profile:** 3 dedicated controllers plus at least 3 dedicated brokers
+**Lab profile:** Dedicated-controller profile from RG-02: three controller-only nodes and six separate broker-only nodes  
+**Implementation:** `scripts/rg-04-controller-quorum-loss.sh`  
+**Workflow:** `.github/workflows/rg04-controller-quorum-loss.yml`  
+**Acceptance repetitions:** Three isolated runs
 
 ### Real failure mechanism
 
-KRaft requires a controller majority. When the controller quorum is unavailable, metadata changes and controller-led recovery actions cannot proceed. Existing broker data paths may remain available, which can make the data plane appear partly healthy while the control plane is unavailable.
+KRaft requires a majority of its controller voters. With two of three dedicated controllers stopped, the controller quorum cannot commit metadata changes. Broker processes and existing data paths can remain available. This separates control-plane availability from broker data-plane availability.
 
 ### Question
 
-Can RecoveryGuard distinguish data-plane availability from control-plane recovery, and can it identify a broker failure that occurs while the controller quorum cannot elect or maintain an active controller?
+Can the Lab prove a controller-majority outage while all broker-only nodes remain healthy, preserve producer outcomes without converting unknown results into confirmed writes, and verify the cluster after quorum restoration?
 
 ### Preconditions
 
-- Dedicated controller nodes; do not use combined broker/controller nodes for this isolation test.
-- Three controllers, with separate broker nodes.
-- RF=3 and min ISR=2 for test topics.
-- Controller quorum status is captured independently.
+- Use the RG-02 Compose profile with three controller-only services and six broker-only services.
+- Verify `KAFKA_PROCESS_ROLES=controller` on all controller targets.
+- Verify `KAFKA_PROCESS_ROLES=broker` on all broker nodes.
+- Confirm all three controller voters and all six brokers are healthy before fault injection.
+- Confirm an active controller and the three-voter quorum before the run.
+- Use a unique topic per run, RF=3, and min ISR=2.
+- Start the independent ground-truth ledger and wait for at least 100 durable `ACK_CONFIRMED` events before the fault.
 
 ### Sequence
 
-1. Start with a healthy controller quorum and healthy partitions.
-2. Produce and verify a confirmed record set.
-3. Stop or isolate two of the three controllers.
-4. Verify that the controller quorum has lost its majority.
-5. Check which existing produce/consume operations still work. Record timeouts as outcomes, not as proof of data loss.
-6. While the quorum is unavailable, fail a broker that leads a test partition.
-7. Observe whether leadership and metadata changes are blocked.
-8. Restore the controller quorum.
-9. Observe leader election, ISR changes, and metadata convergence.
-10. Verify all confirmed writes.
+1. Record the topology, controller quorum state, broker health, topic metadata, and run manifest.
+2. Start a paced producer with `acks=all` and idempotence enabled.
+3. Record the fault start from the GitHub Actions runner host clock and the independent failure ledger.
+4. Stop two controller-only services. Do not stop or restart any broker.
+5. Confirm both target controllers are stopped and all six broker-only nodes remain healthy.
+6. Attempt a metadata mutation through the remaining controller. It must fail while the majority is unavailable. Retain the command output.
+7. Keep the producer active during the configured quorum-outage hold. Record the producer ledger events added during this window.
+8. Keep `ACK_CONFIRMED` as confirmed. Keep `OUTCOME_UNKNOWN` and unresolved intents unknown. Do not infer a failed write from a timeout.
+9. Record the fault end after the three-voter quorum is restored.
+10. Verify all six broker nodes, controller quorum, topic metadata, and ISR recovery.
+11. Complete the producer workload and compare every confirmed write with independent Kafka readback.
+12. Retain the manifest, append-only event ledger, producer log, fault-clock events, controller status, metadata-probe output, topology snapshots, verifier report, and SHA-256 evidence manifest.
 
 ### Expected safe result
 
-- The Lab records the control-plane outage separately from broker availability.
-- A running broker or a successful request to an existing partition does not imply that controller recovery is complete.
-- The partition is not reported as recovered while a required leader election or metadata update is blocked.
-- After the quorum returns, the cluster reaches a stable and valid partition state.
-- No confirmed write is missing.
+- The failed targets are controller-only nodes. A combined broker/controller failure is not an RG-04 result.
+- Two of three controller voters are stopped during the fault.
+- All six broker-only nodes remain running and pass broker API health checks during the fault.
+- The metadata mutation probe fails while the controller majority is unavailable.
+- The three-voter quorum returns after the two controller nodes restart.
+- The test topic returns to six partitions with RF=3 and ISR=3.
+- Every `ACK_CONFIRMED` record is present once with its expected payload hash and location.
+- Unknown producer outcomes remain unknown. They are not counted as acknowledged-write loss.
+- No missing confirmed write, payload mismatch, location mismatch, duplicate ID, or contradictory producer outcome is accepted.
+- Three isolated repetitions are required. Each repetition uses a separate Compose project, run ID, topic, and manifest.
+
+### Failure and interruption rules
+
+- Fail preflight if a target is not controller-only, if any broker is not broker-only, or if the initial quorum is not healthy.
+- Fail the run if any broker becomes unhealthy during the controller outage.
+- Fail the run if the metadata mutation succeeds during the outage.
+- On interruption, stop the producer, restart all controller services, and wait for a healthy quorum and broker API responses before removing the Compose project and its temporary volumes.
+- If quorum or broker health cannot be confirmed, leave the topology running and report **BLOCKED**. Do not force volume cleanup.
+- Preserve failed and inconclusive run evidence. Do not report a partial set of repetitions as acceptance.
 
 ### Lab limitation
 
-The current 3-node combined cluster cannot isolate this failure. Kafka documents combined mode as a small-environment option and recommends dedicated controllers for critical deployments.
+This is a local container experiment. It isolates Kafka process roles, but it does not simulate independent physical hosts, power domains, or availability zones.
 
 ---
 
