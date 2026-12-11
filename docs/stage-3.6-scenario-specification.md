@@ -354,7 +354,7 @@ Can the Lab prove a controller-majority outage while all broker-only nodes remai
 
 1. Record the topology, controller quorum state, broker health, topic metadata, and run manifest.
 2. Start a paced producer with `acks=all` and idempotence enabled.
-3. Record the fault start from the GitHub Actions runner host clock and the independent failure ledger.
+3. Record the fault start from the Lab runner host clock and the independent failure ledger.
 4. Stop two controller-only services. Do not stop or restart any broker.
 5. Confirm both target controllers are stopped and all six broker-only nodes remain healthy.
 6. Attempt a metadata mutation through the remaining controller. It must fail while the majority is unavailable. Retain the command output.
