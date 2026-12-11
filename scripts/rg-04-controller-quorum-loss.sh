@@ -168,6 +168,25 @@ for service in "${CONTROLLERS[@]}"; do container_running "$service"; done
 for service in "${BROKERS[@]}"; do container_running "$service"; done
 dc ps -a > "$RUN_DIR/topology-started.txt"
 
+jq -n --arg runId "$RUN_ID" --arg topic "$TOPIC" \
+  --arg image "apache/kafka:4.4.0" \
+  --argjson count "$COUNT" --argjson payloadBytes "$PAYLOAD_BYTES" \
+  --argjson intervalMs "$INTERVAL_MS" --argjson outageHoldSeconds "$HOLD_SECONDS" \
+  --slurpfile baseManifest "$MANIFEST" \
+  '{
+    schemaVersion:1,scenarioId:"RG-04",runId:$runId,kafkaImage:$image,topic:$topic,
+    profile:"docker-compose.rg02.yml",
+    topology:{controllers:[1,2,3],controllerServices:["rg02-controller-1","rg02-controller-2","rg02-controller-3"],
+      brokers:[101,102,103,104,105,106],
+      brokerServices:["rg02-broker-101","rg02-broker-102","rg02-broker-103","rg02-broker-104","rg02-broker-105","rg02-broker-106"],
+      controllerAndBrokerRolesSeparated:true},
+    topicConfiguration:{partitions:6,replicationFactor:3,minInsyncReplicas:2,cleanupPolicy:"delete"},
+    producer:{acks:$baseManifest[0].producerAcks,idempotence:$baseManifest[0].producerIdempotence,
+      retries:$baseManifest[0].producerRetries,count:$count,payloadBytes:$payloadBytes,intervalMs:$intervalMs},
+    fault:{targetControllerIds:[2,3],outageHoldSeconds:$outageHoldSeconds,
+      clockSource:"GitHub Actions runner host clock"}
+  }' > "$RUN_DIR/scenario-manifest.json"
+
 admin rg02-controller-1 kafka-topics.sh --create --topic "$TOPIC" \
   --partitions 6 --replication-factor 3 --config min.insync.replicas=2 \
   --config cleanup.policy=delete --config retention.ms=3600000 \
