@@ -100,6 +100,12 @@ container_running() {
   [[ -n "$container_id" ]] || return 1
   [[ "$(docker inspect -f '{{.State.Running}}' "$container_id")" == "true" ]]
 }
+container_stopped() {
+  local container_id
+  container_id="$(dc ps -a -q "$1")"
+  [[ -n "$container_id" ]] || return 1
+  [[ "$(docker inspect -f '{{.State.Running}}' "$container_id")" == "false" ]]
+}
 wait_for_quorum() {
   local deadline=$((SECONDS+TIMEOUT_SECONDS)) status
   while (( SECONDS < deadline )); do
@@ -236,8 +242,8 @@ printf '%s\n' "$failure_start" > "$RUN_DIR/fault-start-utc.txt"
 printf '%s\n' "$failure_stopped" > "$RUN_DIR/fault-majority-stopped-utc.txt"
 
 for service in "${FAILED_CONTROLLERS[@]}"; do
-  if container_running "$service"; then
-    echo "Controller target is still running: $service" >&2
+  if ! container_stopped "$service"; then
+    echo "Controller target is missing or still running: $service" >&2
     exit 1
   fi
 done
@@ -265,8 +271,8 @@ for ((elapsed=0; elapsed<HOLD_SECONDS; elapsed+=2)); do
   container_running rg02-controller-1
   for service in "${BROKERS[@]}"; do container_running "$service"; done
   for service in "${FAILED_CONTROLLERS[@]}"; do
-    if container_running "$service"; then
-      echo "Controller target restarted during the outage: $service" >&2
+    if ! container_stopped "$service"; then
+      echo "Controller target restarted or disappeared during the outage: $service" >&2
       exit 1
     fi
   done
