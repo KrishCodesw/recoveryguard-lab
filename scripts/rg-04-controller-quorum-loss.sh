@@ -121,20 +121,21 @@ container_stopped() {
   [[ "$(docker inspect -f '{{.State.Running}}' "$container_id")" == "false" ]]
 }
 wait_for_quorum() {
-  local deadline=$((SECONDS+TIMEOUT_SECONDS)) status
+  local deadline=$((SECONDS+TIMEOUT_SECONDS)) status voters
   while (( SECONDS < deadline )); do
     if status="$(quorum_status 2>/dev/null)" &&
-       grep -Eq 'LeaderId:[[:space:]]*[0-9]+' <<< "$status" &&
-       grep -Eq '"id":[[:space:]]*1[,}]' <<< "$status" &&
-       grep -Eq '"id":[[:space:]]*2[,}]' <<< "$status" &&
-       grep -Eq '"id":[[:space:]]*3[,}]' <<< "$status"; then
-      printf '%s\n' "$status"
-      return 0
+       grep -Eq 'LeaderId:[[:space:]]*[0-9]+' <<< "$status"; then
+      voters="$(sed -n 's/^CurrentVoters:[[:space:]]*//p' <<< "$status")"
+      if jq -e 'length == 3 and ([.[].id] | sort == [1,2,3])' <<< "$voters" >/dev/null; then
+        printf '%s\\n' "$status"
+        return 0
+      fi
     fi
     sleep 2
   done
   return 1
 }
+
 confirmed_count() {
   jq -s '[.[]|select(.eventType=="ACK_CONFIRMED")]|length' "$LEDGER"
 }
