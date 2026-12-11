@@ -323,6 +323,8 @@ PRODUCER_PID=""
   echo "Producer failed with unexpected exit code $producer_exit." >&2
   exit "$producer_exit"
 }
+jq -s -e --argjson expected "$COUNT" \
+  '[.[] | select(.eventType=="SEND_INTENT")] | length == $expected' "$LEDGER" >/dev/null
 verify_exit=0
 java -jar "$JAR_PATH" verify --output-dir "$OUTPUT_JAVA" --run-id "$RUN_ID" \
   --report "$REPORT_JAVA" --evidence-bundle "$BUNDLE_JAVA" --timeout-ms 120000 || verify_exit=$?
