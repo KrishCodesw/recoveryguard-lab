@@ -360,7 +360,7 @@ jq -n --arg runId "$RUN_ID" --arg topic "$TOPIC" \
 dc logs --no-color > "$RUN_DIR/compose-logs-final.log" 2>&1 || true
 (
   cd "$RUN_DIR"
-  tmp_evidence="$(mktemp "$OUTPUT_DIR/.rg04-evidence.XXXXXX")"
+  tmp_evidence="$(mktemp "${TMPDIR:-/tmp}/rg04-evidence.XXXXXX")"
   trap 'rm -f "$tmp_evidence"' EXIT
   find . -type f ! -name evidence.sha256 -print0 | sort -z | xargs -0 sha256sum > "$tmp_evidence"
   mv "$tmp_evidence" evidence.sha256
