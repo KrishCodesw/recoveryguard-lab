@@ -1,0 +1,312 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+# Run from the repository root.
+# Usage: scripts/rg-04-controller-quorum-loss.sh <run-id> <topic> <output-dir>
+
+RUN_ID="${1:-}"
+TOPIC="${2:-}"
+OUTPUT_DIR="${3:-}"
+PROJECT="${RG04_COMPOSE_PROJECT:-recoveryguard-rg04-${RUN_ID:-invalid}}"
+JAR="ground-truth/target/ground-truth-0.1.0-SNAPSHOT.jar"
+COUNT="${RG04_RECORD_COUNT:-5000}"
+PAYLOAD_BYTES="${RG04_PAYLOAD_BYTES:-512}"
+INTERVAL_MS="${RG04_INTERVAL_MS:-10}"
+HOLD_SECONDS="${RG04_QUORUM_OUTAGE_SECONDS:-12}"
+TIMEOUT_SECONDS="${RG04_TIMEOUT_SECONDS:-180}"
+CONTROLLERS=(rg02-controller-1 rg02-controller-2 rg02-controller-3)
+FAILED_CONTROLLERS=(rg02-controller-2 rg02-controller-3)
+BROKERS=(rg02-broker-101 rg02-broker-102 rg02-broker-103 rg02-broker-104 rg02-broker-105 rg02-broker-106)
+INTERNAL="rg02-broker-101:19092,rg02-broker-102:19092,rg02-broker-103:19092,rg02-broker-104:19092,rg02-broker-105:19092,rg02-broker-106:19092"
+EXTERNAL="localhost:29101,localhost:29102,localhost:29103,localhost:29104,localhost:29105,localhost:29106"
+RUN_DIR="$OUTPUT_DIR/$RUN_ID"
+MANIFEST="$RUN_DIR/manifest.json"
+LEDGER="$RUN_DIR/events.jsonl"
+REPORT="$OUTPUT_DIR/reports/$RUN_ID-verification.json"
+BUNDLE="$OUTPUT_DIR/reports/$RUN_ID-evidence.json"
+CONTAINER_RUN_DIR="/var/lib/recoveryguard-lab/$RUN_DIR"
+PRODUCER_PID=""
+QUORUM_LOST=0
+QUORUM_RESTORED=0
+COMPOSE_STARTED=0
+FAILURE_STARTED=0
+FAILURE_ENDED=0
+
+[[ -n "$RUN_ID" && -n "$TOPIC" && -n "$OUTPUT_DIR" ]] || {
+  echo "Usage: $0 <run-id> <topic> <output-dir>" >&2; exit 2;
+}
+[[ "$RUN_ID" =~ ^[A-Za-z0-9._-]{1,80}$ && "$TOPIC" =~ ^[A-Za-z0-9._-]{1,249}$ ]] || {
+  echo "Invalid run ID or topic." >&2; exit 2;
+}
+case "$OUTPUT_DIR" in runs|runs/*) ;; *) echo "OUTPUT_DIR must be under runs/." >&2; exit 2 ;; esac
+for value in "$COUNT" "$PAYLOAD_BYTES" "$INTERVAL_MS" "$HOLD_SECONDS" "$TIMEOUT_SECONDS"; do
+  [[ "$value" =~ ^[1-9][0-9]*$ ]] || { echo "Numeric settings must be positive integers." >&2; exit 2; }
+done
+command -v jq >/dev/null && command -v timeout >/dev/null || {
+  echo "jq and GNU timeout are required." >&2; exit 2;
+}
+[[ -s "$JAR" ]] || { echo "Build the ground-truth JAR first." >&2; exit 2; }
+[[ ! -e "$RUN_DIR" ]] || { echo "Run output already exists: $RUN_DIR" >&2; exit 2; }
+
+java_path() {
+  if command -v cygpath >/dev/null 2>&1; then cygpath -w "$1"; else printf '%s\n' "$1"; fi
+}
+JAR_PATH="$(java_path "$JAR")"
+OUTPUT_JAVA="$(java_path "$OUTPUT_DIR")"
+REPORT_JAVA="$(java_path "$REPORT")"
+BUNDLE_JAVA="$(java_path "$BUNDLE")"
+mkdir -p "$OUTPUT_DIR/reports"
+
+dc() { docker compose --project-name "$PROJECT" -f docker-compose.rg02.yml "$@"; }
+admin() {
+  local service="$1"; shift
+  dc exec -T "$service" "/opt/kafka/bin/$1" --bootstrap-server "$INTERNAL" "${@:2}"
+}
+quorum_status() {
+  dc exec -T rg02-controller-1 /opt/kafka/bin/kafka-metadata-quorum.sh \
+    --bootstrap-controller rg02-controller-1:9093 describe --status
+}
+broker_preflight() {
+  local service
+  for service in "${BROKERS[@]}"; do
+    dc exec -T "$service" /opt/kafka/bin/kafka-broker-api-versions.sh \
+      --bootstrap-server "$service:19092" >/dev/null
+  done
+}
+controller_roles_preflight() {
+  local service roles
+  for service in "${CONTROLLERS[@]}"; do
+    roles="$(dc exec -T "$service" printenv KAFKA_PROCESS_ROLES | tr -d '\r')"
+    [[ "$roles" == "controller" ]] || {
+      echo "Refusing RG-04: $service has roles '$roles', not controller-only." >&2
+      return 1
+    }
+  done
+  for service in "${BROKERS[@]}"; do
+    roles="$(dc exec -T "$service" printenv KAFKA_PROCESS_ROLES | tr -d '\r')"
+    [[ "$roles" == "broker" ]] || {
+      echo "Refusing RG-04: $service has roles '$roles', not broker-only." >&2
+      return 1
+    }
+  done
+}
+container_running() {
+  [[ "$(docker inspect -f '{{.State.Running}}' "$(dc ps -q "$1")")" == "true" ]]
+}
+wait_for_quorum() {
+  local deadline=$((SECONDS+TIMEOUT_SECONDS)) status
+  while (( SECONDS < deadline )); do
+    if status="$(quorum_status 2>/dev/null)" &&
+       grep -Eq 'LeaderId:[[:space:]]*[0-9]+' <<< "$status" &&
+       grep -Eq 'CurrentVoters:[[:space:]]*\[[^]]*1[^]]*2[^]]*3|CurrentVoters:[[:space:]]*\[[^]]*1[^]]*3[^]]*2|CurrentVoters:[[:space:]]*\[[^]]*2[^]]*1[^]]*3|CurrentVoters:[[:space:]]*\[[^]]*2[^]]*3[^]]*1|CurrentVoters:[[:space:]]*\[[^]]*3[^]]*1[^]]*2|CurrentVoters:[[:space:]]*\[[^]]*3[^]]*2[^]]*1' <<< "$status"; then
+      printf '%s\n' "$status"
+      return 0
+    fi
+    sleep 2
+  done
+  return 1
+}
+confirmed_count() {
+  jq -s '[.[]|select(.eventType=="ACK_CONFIRMED")]|length' "$LEDGER"
+}
+outcome_counts() {
+  jq -s 'group_by(.eventType)|map({eventType:.[0].eventType,count:length})' "$LEDGER"
+}
+record_clock() {
+  local event="$1" timestamp
+  timestamp="$(date -u +%Y-%m-%dT%H:%M:%S.%3NZ)"
+  jq -cn --arg event "$event" --arg timestamp "$timestamp" \
+    --arg source "GitHub Actions runner host clock" \
+    '{event:$event,timestampUtc:$timestamp,source:$source}' >> "$RUN_DIR/fault-clock.jsonl"
+  printf '%s\n' "$timestamp"
+}
+ground_truth() {
+  java -jar "$JAR_PATH" "$1" --output-dir "$OUTPUT_JAVA" --run-id "$RUN_ID" "${@:2}"
+}
+healthy_brokers() {
+  broker_preflight
+}
+
+cleanup() {
+  local status=$?
+  trap - EXIT
+  if [[ -n "$PRODUCER_PID" ]] && kill -0 "$PRODUCER_PID" 2>/dev/null; then
+    kill "$PRODUCER_PID" 2>/dev/null || true
+    wait "$PRODUCER_PID" 2>/dev/null || true
+  fi
+  if [[ "$COMPOSE_STARTED" -eq 1 ]]; then
+    # Restore every controller before attempting destructive Compose cleanup.
+    dc start "${CONTROLLERS[@]}" >/dev/null 2>&1 || true
+    if wait_for_quorum && healthy_brokers; then
+      dc down --volumes --remove-orphans >/dev/null 2>&1 || true
+    else
+      echo "SAFE-CLEANUP WARNING: quorum or broker health was not confirmed; topology left running." >&2
+    fi
+  fi
+  if [[ "$FAILURE_STARTED" -eq 1 && "$FAILURE_ENDED" -eq 0 ]]; then
+    ground_truth failure-end --failure-id "rg04-$RUN_ID-controller-majority" \
+      --result failed --details "Runner exited before controller quorum recovery was confirmed." >/dev/null 2>&1 || true
+  fi
+  exit "$status"
+}
+trap cleanup EXIT
+
+echo "Starting the dedicated-controller RG-02 topology."
+dc up -d --wait --wait-timeout 300
+COMPOSE_STARTED=1
+dc ps -a > "$RUN_DIR/topology-started.txt" 2>/dev/null || true
+
+echo "Preflight: controller-only targets, broker-only nodes, quorum and broker health."
+controller_roles_preflight
+broker_preflight
+quorum_status > "$RUN_DIR/controller-quorum-before.txt"
+grep -Eq 'LeaderId:[[:space:]]*[0-9]+' "$RUN_DIR/controller-quorum-before.txt"
+grep -Eq 'CurrentVoters:' "$RUN_DIR/controller-quorum-before.txt"
+for service in "${CONTROLLERS[@]}"; do container_running "$service"; done
+for service in "${BROKERS[@]}"; do container_running "$service"; done
+
+java -jar "$JAR_PATH" create --output-dir "$OUTPUT_JAVA" --run-id "$RUN_ID" \
+  --topic "$TOPIC" --bootstrap-servers "$EXTERNAL" \
+  --description "RG-04 dedicated KRaft controller quorum majority loss; brokers remain running." \
+  > "$OUTPUT_DIR/reports/$RUN_ID-create.json"
+mv "$OUTPUT_DIR/reports/$RUN_ID-create.json" "$RUN_DIR/run-create.json"
+jq -e --arg id "$RUN_ID" --arg topic "$TOPIC" \
+  '.runId==$id and .topic==$topic' "$MANIFEST" >/dev/null
+
+admin rg02-controller-1 kafka-topics.sh --create --topic "$TOPIC" \
+  --partitions 6 --replication-factor 3 --config min.insync.replicas=2 \
+  --config cleanup.policy=delete --config retention.ms=3600000 \
+  > "$RUN_DIR/topic-create.log"
+admin rg02-controller-1 kafka-topics.sh --describe --topic "$TOPIC" > "$RUN_DIR/topic-before.txt"
+
+java -jar "$JAR_PATH" produce --output-dir "$OUTPUT_JAVA" --run-id "$RUN_ID" \
+  --count "$COUNT" --payload-bytes "$PAYLOAD_BYTES" --interval-ms "$INTERVAL_MS" \
+  > "$RUN_DIR/producer.log" 2>&1 &
+PRODUCER_PID=$!
+
+echo "Waiting for 100 durable ACK_CONFIRMED events before the fault."
+deadline=$((SECONDS+TIMEOUT_SECONDS))
+while (( SECONDS < deadline )); do
+  count="$(confirmed_count)"
+  (( count >= 100 )) && break
+  kill -0 "$PRODUCER_PID" 2>/dev/null || { cat "$RUN_DIR/producer.log" >&2; exit 1; }
+  sleep 1
+done
+(( count >= 100 )) || { echo "Producer did not reach 100 confirmed writes." >&2; exit 1; }
+(( count < COUNT )) || { echo "Producer finished before quorum loss." >&2; exit 1; }
+
+# The independent runner clock and append-only ground-truth ledger record the
+# start before stopping exactly two controller-only services.
+failure_id="rg04-$RUN_ID-controller-majority"
+failure_start="$(record_clock controller-majority-stop-start)"
+ground_truth failure-start --failure-id "$failure_id" --target "rg02-controller-2,rg02-controller-3" \
+  --action "docker-compose-kill-controller-only" \
+  --details "Stop two dedicated controller-only nodes. Six broker-only nodes remain running."
+FAILURE_STARTED=1
+dc kill "${FAILED_CONTROLLERS[@]}" > "$RUN_DIR/controller-stop.log"
+QUORUM_LOST=1
+failure_stopped="$(record_clock controller-majority-stopped)"
+printf '%s\n' "$failure_start" > "$RUN_DIR/fault-start-utc.txt"
+printf '%s\n' "$failure_stopped" > "$RUN_DIR/fault-majority-stopped-utc.txt"
+
+for service in "${FAILED_CONTROLLERS[@]}"; do
+  ! container_running "$service"
+done
+container_running rg02-controller-1
+healthy_brokers
+dc ps -a > "$RUN_DIR/topology-during-outage.txt"
+quorum_status > "$RUN_DIR/controller-quorum-during-outage.txt" 2>&1 || true
+
+echo "Controller majority is down. Brokers must remain healthy for the full hold."
+outage_confirmed_before="$(confirmed_count)"
+sleep "$HOLD_SECONDS"
+outage_confirmed_after="$(confirmed_count)"
+outage_confirmed_delta=$((outage_confirmed_after-outage_confirmed_before))
+outcome_counts > "$RUN_DIR/producer-outcomes-during-outage.json"
+jq -n --arg start "$failure_start" --arg stopped "$failure_stopped" \
+  --argjson hold "$HOLD_SECONDS" --argjson before "$outage_confirmed_before" \
+  --argjson after "$outage_confirmed_after" --argjson delta "$outage_confirmed_delta" \
+  '{startUtc:$start,majorityStoppedUtc:$stopped,configuredHoldSeconds:$hold,
+    confirmedWritesBeforeHold:$before,confirmedWritesAfterHold:$after,
+    confirmedWritesDuringHold:$delta}' > "$RUN_DIR/outage-observation.json"
+healthy_brokers
+for service in "${BROKERS[@]}"; do container_running "$service"; done
+kill -0 "$PRODUCER_PID" 2>/dev/null || {
+  echo "Producer ended during the controller outage; inspect the recorded producer outcomes." >&2
+  cat "$RUN_DIR/producer.log" >&2
+  exit 1
+}
+
+echo "Restoring the two controller-only nodes."
+dc start "${FAILED_CONTROLLERS[@]}" > "$RUN_DIR/controller-restore.log"
+QUORUM_LOST=0
+quorum_restored="$(wait_for_quorum)" || {
+  echo "Controller quorum did not recover within $TIMEOUT_SECONDS seconds." >&2
+  exit 1
+}
+QUORUM_RESTORED=1
+printf '%s\n' "$quorum_restored" > "$RUN_DIR/controller-quorum-after.txt"
+failure_end="$(record_clock controller-quorum-restored)"
+printf '%s\n' "$failure_end" > "$RUN_DIR/fault-end-utc.txt"
+ground_truth failure-end --failure-id "$failure_id" --result completed \
+  --details "Three-voter controller quorum restored; six broker-only nodes remained running."
+FAILURE_ENDED=1
+
+healthy_brokers
+for service in "${CONTROLLERS[@]}"; do container_running "$service"; done
+deadline=$((SECONDS+TIMEOUT_SECONDS))
+recovered=0
+while (( SECONDS < deadline )); do
+  description="$(admin rg02-controller-1 kafka-topics.sh --describe --topic "$TOPIC" 2>/dev/null || true)"
+  printf '%s\n' "$description" > "$RUN_DIR/topic-recovery-latest.txt"
+  rows="$(grep -c 'Partition:' <<< "$description" || true)"
+  isr3="$(awk '/Partition:/ { for(i=1;i<=NF;i++) if($i=="Isr:") {n=split($(i+1),a,","); if(n==3) ok++} } END {print ok+0}' <<< "$description")"
+  if [[ "$rows" == "6" && "$isr3" == "6" ]]; then recovered=1; break; fi
+  sleep 2
+done
+[[ "$recovered" -eq 1 ]] || {
+  echo "Topic metadata did not return to six partitions with ISR=3." >&2
+  exit 1
+}
+admin rg02-controller-1 kafka-topics.sh --describe --topic "$TOPIC" > "$RUN_DIR/topic-after.txt"
+dc ps -a > "$RUN_DIR/topology-after.txt"
+
+wait "$PRODUCER_PID"
+PRODUCER_PID=""
+java -jar "$JAR_PATH" verify --output-dir "$OUTPUT_JAVA" --run-id "$RUN_ID" \
+  --report "$REPORT_JAVA" --evidence-bundle "$BUNDLE_JAVA" --timeout-ms 120000
+jq -e '
+  (.status=="PASS" or .status=="INCONCLUSIVE")
+  and .scanComplete==true
+  and .confirmedWrites>0
+  and .preservedWrites==.confirmedWrites
+  and .missingConfirmedWrites==0
+  and .payloadMismatches==0
+  and .locationMismatches==0
+  and .duplicateRecordIds==0
+  and .contradictoryProducerOutcomes==0
+' "$REPORT" >/dev/null
+
+jq -n --arg runId "$RUN_ID" --arg topic "$TOPIC" \
+  --arg start "$failure_start" --arg end "$failure_end" \
+  --argjson hold "$HOLD_SECONDS" --argjson delta "$outage_confirmed_delta" \
+  --slurpfile report "$REPORT" --slurpfile outcomes "$RUN_DIR/producer-outcomes-during-outage.json" \
+  '{
+    schemaVersion:1,scenarioId:"RG-04",runId:$runId,kafkaVersion:"4.4.0",topic:$topic,
+    topology:{controllers:[1,2,3],brokers:[101,102,103,104,105,106],
+      controllerAndBrokerRolesSeparated:true,brokerNodesHealthyDuringFault:true},
+    fault:{targetControllers:[2,3],majorityLost:true,startUtc:$start,endUtc:$end,
+      clockSource:"GitHub Actions runner host clock",configuredHoldSeconds:$hold},
+    brokerState:{confirmedWritesDuringOutage:$delta},
+    producerOutcomesDuringOutage:$outcomes[0],
+    independentVerification:$report[0]
+  }' > "$RUN_DIR/scenario.json"
+
+(
+  cd "$RUN_DIR"
+  tmp_evidence="$(mktemp)"
+  trap 'rm -f "$tmp_evidence"' EXIT
+  find . -type f ! -name evidence.sha256 -print0 | sort -z | xargs -0 sha256sum > "$tmp_evidence"
+  mv "$tmp_evidence" evidence.sha256
+)
+echo "RG-04 run completed: controller quorum loss and recovery verified; broker health and independent record verification retained."
