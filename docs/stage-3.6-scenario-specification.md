@@ -371,7 +371,7 @@ Can the Lab prove a controller-majority outage while all broker-only nodes remai
 - Two of three controller voters are stopped during the fault.
 - All six broker-only nodes remain running and pass broker API health checks during the fault.
 - The metadata mutation probe fails while the controller majority is unavailable.
-- The three-voter quorum returns after the two controller nodes restart.
+- The three-voter quorum returns after the two controller nodes restart, and all three voters report zero follower lag.
 - The test topic returns to six partitions with RF=3 and ISR=3.
 - Every `ACK_CONFIRMED` record is present once with its expected payload hash and location.
 - Unknown producer outcomes remain unknown. They are not counted as acknowledged-write loss.
