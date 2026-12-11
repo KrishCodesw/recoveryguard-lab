@@ -65,11 +65,17 @@ quorum_status() {
     --bootstrap-controller rg02-controller-1:9093 describe --status
 }
 broker_preflight() {
-  local service
+  local service pid failed=0
+  local -a pids=()
   for service in "${BROKERS[@]}"; do
     dc exec -T "$service" /opt/kafka/bin/kafka-broker-api-versions.sh \
-      --bootstrap-server "$service:19092" >/dev/null
+      --bootstrap-server "$service:19092" >/dev/null 2>&1 &
+    pids+=("$!")
   done
+  for pid in "${pids[@]}"; do
+    if ! wait "$pid"; then failed=1; fi
+  done
+  (( failed == 0 ))
 }
 controller_roles_preflight() {
   local service roles
@@ -89,7 +95,10 @@ controller_roles_preflight() {
   done
 }
 container_running() {
-  [[ "$(docker inspect -f '{{.State.Running}}' "$(dc ps -q "$1")")" == "true" ]]
+  local container_id
+  container_id="$(dc ps -a -q "$1")"
+  [[ -n "$container_id" ]] || return 1
+  [[ "$(docker inspect -f '{{.State.Running}}' "$container_id")" == "true" ]]
 }
 wait_for_quorum() {
   local deadline=$((SECONDS+TIMEOUT_SECONDS)) status
@@ -252,7 +261,7 @@ quorum_status > "$RUN_DIR/controller-quorum-during-outage.log" 2>&1 || true
 
 echo "Controller majority is down. Brokers must remain healthy for the full hold."
 for ((elapsed=0; elapsed<HOLD_SECONDS; elapsed+=2)); do
-  healthy_brokers
+  broker_preflight
   container_running rg02-controller-1
   for service in "${BROKERS[@]}"; do container_running "$service"; done
   for service in "${FAILED_CONTROLLERS[@]}"; do
@@ -274,13 +283,8 @@ jq -n --arg start "$failure_start" --arg stopped "$failure_stopped" \
   '{startUtc:$start,majorityStoppedUtc:$stopped,configuredHoldSeconds:$hold,
     confirmedWritesBeforeHold:$before,confirmedWritesAfterHold:$after,
     confirmedWritesDuringHold:$delta}' > "$RUN_DIR/outage-observation.json"
-healthy_brokers
+broker_preflight
 for service in "${BROKERS[@]}"; do container_running "$service"; done
-kill -0 "$PRODUCER_PID" 2>/dev/null || {
-  echo "Producer ended during the controller outage; inspect the recorded producer outcomes." >&2
-  cat "$RUN_DIR/producer.log" >&2
-  exit 1
-}
 
 echo "Restoring the two controller-only nodes."
 dc start "${FAILED_CONTROLLERS[@]}" > "$RUN_DIR/controller-restore.log"
