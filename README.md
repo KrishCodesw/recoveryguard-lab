@@ -322,7 +322,7 @@ These results close the P2 assertions. They do not measure per-replica byte lag 
 
 RG-04 uses the dedicated-controller profile in `docker-compose.rg02.yml`: three controller-only nodes and six broker-only nodes. The runner checks process roles, the initial three-voter quorum, and all broker health before it stops two controllers. It does not use the three-node combined profile.
 
-The run keeps the producer active during the controller outage. It records producer ledger events during the outage and keeps `OUTCOME_UNKNOWN` separate from `ACK_CONFIRMED`. It also tests a metadata mutation through the remaining controller. That mutation must fail while the controller majority is down. The runner then restores both controllers, checks quorum and partition ISR recovery, and verifies the confirmed-write ledger.
+The producer runs across the fault. The runner records every producer outcome appended during the outage, even if the producer finishes before the hold ends. It keeps `OUTCOME_UNKNOWN` separate from `ACK_CONFIRMED`. It also tests a metadata mutation through the remaining controller. That mutation must fail while the controller majority is down. The runner then restores both controllers, checks quorum and partition ISR recovery, and verifies the confirmed-write ledger.
 
 Run three repetitions through the GitHub Actions workflow. For a local run, build the ground-truth module and use a unique run ID and topic:
 
