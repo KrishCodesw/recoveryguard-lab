@@ -215,31 +215,30 @@ done
 container_running rg02-controller-1
 healthy_brokers
 dc ps -a > "$RUN_DIR/topology-during-outage.txt"
-# Two of three controller voters are stopped. Confirm the remaining
-# controller cannot report a usable quorum leader.
-quorum_unavailable=0
-for _ in {1..20}; do
-  if status="$(timeout --signal=TERM 10s docker compose --project-name "$PROJECT" -f docker-compose.rg02.yml exec -T rg02-controller-1 /opt/kafka/bin/kafka-metadata-quorum.sh --bootstrap-controller rg02-controller-1:9093 describe --status 2>&1)"; then
-    printf '%s\n' "$status" >> "$RUN_DIR/controller-quorum-during-outage.log"
-    if grep -Eq 'LeaderId:[[:space:]]*-1' <<< "$status"; then quorum_unavailable=1; break; fi
-  else
-    printf '%s\n' "$status" >> "$RUN_DIR/controller-quorum-during-outage.log"
-    quorum_unavailable=1
-    break
-  fi
-  sleep 2
-done
-[[ "$quorum_unavailable" -eq 1 ]] || {
-  echo "Could not confirm controller quorum unavailability after stopping the majority." >&2
+# Two of three controller voters are stopped. A metadata mutation must
+# fail because the remaining controller cannot commit a new metadata record.
+quorum_probe_topic="rg04-quorum-probe-$RUN_ID"
+probe_status=0
+timeout --signal=TERM 20s docker compose --project-name "$PROJECT" -f docker-compose.rg02.yml \
+  exec -T rg02-controller-1 /opt/kafka/bin/kafka-topics.sh \
+  --bootstrap-server rg02-broker-101:19092 --create --topic "$quorum_probe_topic" \
+  --partitions 1 --replication-factor 3 > "$RUN_DIR/quorum-metadata-probe.log" 2>&1 || probe_status=$?
+[[ "$probe_status" -ne 0 ]] || {
+  echo "Metadata mutation succeeded while two controller voters were stopped; quorum loss was not proven." >&2
   exit 1
 }
+printf "metadata_probe_exit=%s\\n" "$probe_status" > "$RUN_DIR/quorum-metadata-probe-status.txt"
+quorum_status > "$RUN_DIR/controller-quorum-during-outage.log" 2>&1 || true
 
 echo "Controller majority is down. Brokers must remain healthy for the full hold."
 outage_confirmed_before="$(confirmed_count)"
+ledger_lines_before="$(wc -l < "$LEDGER")"
 sleep "$HOLD_SECONDS"
 outage_confirmed_after="$(confirmed_count)"
+ledger_lines_after="$(wc -l < "$LEDGER")"
+tail -n "+$((ledger_lines_before+1))" "$LEDGER" | jq -s '[.[] | select(.eventType=="ACK_CONFIRMED" or .eventType=="OUTCOME_UNKNOWN")]' > "$RUN_DIR/producer-outcomes-during-outage-events.json"
+jq -s 'group_by(.eventType)|map({eventType:.[0].eventType,count:length})' "$RUN_DIR/producer-outcomes-during-outage-events.json" > "$RUN_DIR/producer-outcomes-during-outage.json"
 outage_confirmed_delta=$((outage_confirmed_after-outage_confirmed_before))
-outcome_counts > "$RUN_DIR/producer-outcomes-during-outage.json"
 jq -n --arg start "$failure_start" --arg stopped "$failure_stopped" \
   --argjson hold "$HOLD_SECONDS" --argjson before "$outage_confirmed_before" \
   --argjson after "$outage_confirmed_after" --argjson delta "$outage_confirmed_delta" \
