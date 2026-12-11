@@ -342,7 +342,7 @@ Can the Lab prove a controller-majority outage while all broker-only nodes remai
 
 ### Preconditions
 
-- Use the RG-02 Compose profile with three controller-only services and six broker-only services.
+- Use the RG-02 Compose profile with three controller-only services and six broker-only services. Controller metadata logs must use project-scoped named volumes so they survive stop/start; broker log storage remains unchanged.
 - Verify `KAFKA_PROCESS_ROLES=controller` on all controller targets.
 - Verify `KAFKA_PROCESS_ROLES=broker` on all broker nodes.
 - Confirm all three controller voters and all six brokers are healthy before fault injection.
