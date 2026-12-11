@@ -381,7 +381,7 @@ Can the Lab prove a controller-majority outage while all broker-only nodes remai
 ### Failure and interruption rules
 
 - Fail preflight if a target is not controller-only, if any broker is not broker-only, or if the initial quorum is not healthy.
-- Fail the run if any broker becomes unhealthy during the controller outage.
+- Fail the run if any broker container stops or an internal broker listener becomes unreachable during the controller outage.
 - Fail the run if the metadata mutation succeeds during the outage.
 - On interruption, stop the producer, restart all controller services, and wait for a healthy quorum and broker API responses before removing the Compose project and its temporary volumes.
 - If quorum or broker health cannot be confirmed, leave the topology running and report **BLOCKED**. Do not force volume cleanup.
@@ -389,7 +389,7 @@ Can the Lab prove a controller-majority outage while all broker-only nodes remai
 
 ### Lab limitation
 
-This is a local container experiment. It isolates Kafka process roles, but it does not simulate independent physical hosts, power domains, or availability zones.
+During the outage, broker liveness is checked through process state and TCP listener reachability. Full broker API health is checked before and after the fault. This is a local container experiment. It isolates Kafka process roles, but it does not simulate independent physical hosts, power domains, or availability zones.
 
 ---
 
