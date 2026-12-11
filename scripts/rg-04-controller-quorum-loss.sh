@@ -186,7 +186,7 @@ jq -n --arg runId "$RUN_ID" --arg topic "$TOPIC" \
     producer:{acks:$baseManifest[0].producerAcks,idempotence:$baseManifest[0].producerIdempotence,
       retries:$baseManifest[0].producerRetries,count:$count,payloadBytes:$payloadBytes,intervalMs:$intervalMs},
     fault:{targetControllerIds:[2,3],outageHoldSeconds:$outageHoldSeconds,
-      clockSource:"GitHub Actions runner host clock"}
+      clockSource:"Lab runner host clock"}
   }' > "$RUN_DIR/scenario-manifest.json"
 
 admin rg02-controller-1 kafka-topics.sh --create --topic "$TOPIC" \
