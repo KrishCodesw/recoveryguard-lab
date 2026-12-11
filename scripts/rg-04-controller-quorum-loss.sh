@@ -124,7 +124,8 @@ wait_for_quorum() {
   local deadline=$((SECONDS+TIMEOUT_SECONDS)) status voters
   while (( SECONDS < deadline )); do
     if status="$(quorum_status 2>/dev/null)" &&
-       grep -Eq 'LeaderId:[[:space:]]*[0-9]+' <<< "$status"; then
+       grep -Eq 'LeaderId:[[:space:]]*[0-9]+' <<< "$status" &&
+       grep -Eq 'MaxFollowerLag:[[:space:]]*0([[:space:]]|$)' <<< "$status"; then
       voters="$(sed -n 's/^CurrentVoters:[[:space:]]*//p' <<< "$status")"
       if jq -e 'length == 3 and ([.[].id] | sort == [1,2,3])' <<< "$voters" >/dev/null; then
         printf '%s\n' "$status"
@@ -197,6 +198,7 @@ broker_preflight
 dc exec -T rg02-controller-1 timeout --version >/dev/null
 quorum_status > "$RUN_DIR/controller-quorum-before.txt"
 grep -Eq 'LeaderId:[[:space:]]*[0-9]+' "$RUN_DIR/controller-quorum-before.txt"
+grep -Eq 'MaxFollowerLag:[[:space:]]*0([[:space:]]|$)' "$RUN_DIR/controller-quorum-before.txt"
 grep -Eq 'CurrentVoters:.*1.*2.*3' "$RUN_DIR/controller-quorum-before.txt"
 for service in "${CONTROLLERS[@]}"; do container_running "$service"; done
 for service in "${BROKERS[@]}"; do container_running "$service"; done
