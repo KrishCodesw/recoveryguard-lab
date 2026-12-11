@@ -89,7 +89,16 @@ state_json() {
       replicas:(.[1]|split(",")|map(tonumber)),isr:(.[2]|split(",")|map(tonumber))}]
     | sort_by(.partition)'
 }
-confirmed_count() { jq -s '[.[]|select(.eventType=="ACK_CONFIRMED")]|length' "$LEDGER"; }
+confirmed_count() {
+  # The producer appends JSONL while this function reads it. Ignore the
+  # final unterminated line so jq never parses a record mid-write.
+  jq -Rsc '
+    split("\n")[:-1]
+    | map(select(length > 0) | fromjson)
+    | map(select(.eventType == "ACK_CONFIRMED"))
+    | length
+  ' "$LEDGER"
+}
 reassignment_status() {
   # --list uses ListPartitionReassignments only. --verify also describes
   # partitions that are no longer moving, which can contact the failed broker.
