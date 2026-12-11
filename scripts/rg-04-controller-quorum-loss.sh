@@ -24,10 +24,7 @@ MANIFEST="$RUN_DIR/manifest.json"
 LEDGER="$RUN_DIR/events.jsonl"
 REPORT="$OUTPUT_DIR/reports/$RUN_ID-verification.json"
 BUNDLE="$OUTPUT_DIR/reports/$RUN_ID-evidence.json"
-CONTAINER_RUN_DIR="/var/lib/recoveryguard-lab/$RUN_DIR"
 PRODUCER_PID=""
-QUORUM_LOST=0
-QUORUM_RESTORED=0
 COMPOSE_STARTED=0
 FAILURE_STARTED=0
 FAILURE_ENDED=0
@@ -109,9 +106,6 @@ wait_for_quorum() {
 confirmed_count() {
   jq -s '[.[]|select(.eventType=="ACK_CONFIRMED")]|length' "$LEDGER"
 }
-outcome_counts() {
-  jq -s 'group_by(.eventType)|map({eventType:.[0].eventType,count:length})' "$LEDGER"
-}
 record_clock() {
   local event="$1" timestamp
   timestamp="$(date -u +%Y-%m-%dT%H:%M:%S.%3NZ)"
@@ -135,6 +129,7 @@ cleanup() {
     wait "$PRODUCER_PID" 2>/dev/null || true
   fi
   if [[ "$COMPOSE_STARTED" -eq 1 ]]; then
+    if [[ -d "$RUN_DIR" ]]; then dc logs --no-color > "$RUN_DIR/compose-logs-final.log" 2>&1 || true; fi
     # Restore every controller before attempting destructive Compose cleanup.
     dc start "${CONTROLLERS[@]}" >/dev/null 2>&1 || true
     if wait_for_quorum && healthy_brokers; then
@@ -152,8 +147,8 @@ cleanup() {
 trap cleanup EXIT
 
 echo "Starting the dedicated-controller RG-02 topology."
-dc up -d --wait --wait-timeout 300
 COMPOSE_STARTED=1
+dc up -d --wait --wait-timeout 300
 
 java -jar "$JAR_PATH" create --output-dir "$OUTPUT_JAVA" --run-id "$RUN_ID" \
   --topic "$TOPIC" --bootstrap-servers "$EXTERNAL" \
@@ -168,7 +163,7 @@ controller_roles_preflight
 broker_preflight
 quorum_status > "$RUN_DIR/controller-quorum-before.txt"
 grep -Eq 'LeaderId:[[:space:]]*[0-9]+' "$RUN_DIR/controller-quorum-before.txt"
-grep -Eq 'CurrentVoters:' "$RUN_DIR/controller-quorum-before.txt"
+grep -Eq 'CurrentVoters:.*1.*2.*3' "$RUN_DIR/controller-quorum-before.txt"
 for service in "${CONTROLLERS[@]}"; do container_running "$service"; done
 for service in "${BROKERS[@]}"; do container_running "$service"; done
 dc ps -a > "$RUN_DIR/topology-started.txt"
@@ -204,7 +199,8 @@ ground_truth failure-start --failure-id "$failure_id" --target "rg02-controller-
   --details "Stop two dedicated controller-only nodes. Six broker-only nodes remain running."
 FAILURE_STARTED=1
 dc kill "${FAILED_CONTROLLERS[@]}" > "$RUN_DIR/controller-stop.log"
-QUORUM_LOST=1
+outage_confirmed_before="$(confirmed_count)"
+ledger_lines_before="$(wc -l < "$LEDGER")"
 failure_stopped="$(record_clock controller-majority-stopped)"
 printf '%s\n' "$failure_start" > "$RUN_DIR/fault-start-utc.txt"
 printf '%s\n' "$failure_stopped" > "$RUN_DIR/fault-majority-stopped-utc.txt"
@@ -231,11 +227,14 @@ printf "metadata_probe_exit=%s\\n" "$probe_status" > "$RUN_DIR/quorum-metadata-p
 quorum_status > "$RUN_DIR/controller-quorum-during-outage.log" 2>&1 || true
 
 echo "Controller majority is down. Brokers must remain healthy for the full hold."
-outage_confirmed_before="$(confirmed_count)"
-ledger_lines_before="$(wc -l < "$LEDGER")"
-sleep "$HOLD_SECONDS"
+for ((elapsed=0; elapsed<HOLD_SECONDS; elapsed+=2)); do
+  healthy_brokers
+  for service in "${BROKERS[@]}"; do container_running "$service"; done
+  for service in "${FAILED_CONTROLLERS[@]}"; do ! container_running "$service"; done
+  remaining=$((HOLD_SECONDS-elapsed))
+  (( remaining > 2 )) && sleep 2 || sleep "$remaining"
+done
 outage_confirmed_after="$(confirmed_count)"
-ledger_lines_after="$(wc -l < "$LEDGER")"
 tail -n "+$((ledger_lines_before+1))" "$LEDGER" | jq -s '[.[] | select(.eventType=="ACK_CONFIRMED" or .eventType=="OUTCOME_UNKNOWN")]' > "$RUN_DIR/producer-outcomes-during-outage-events.json"
 jq -s 'group_by(.eventType)|map({eventType:.[0].eventType,count:length})' "$RUN_DIR/producer-outcomes-during-outage-events.json" > "$RUN_DIR/producer-outcomes-during-outage.json"
 outage_confirmed_delta=$((outage_confirmed_after-outage_confirmed_before))
@@ -255,12 +254,10 @@ kill -0 "$PRODUCER_PID" 2>/dev/null || {
 
 echo "Restoring the two controller-only nodes."
 dc start "${FAILED_CONTROLLERS[@]}" > "$RUN_DIR/controller-restore.log"
-QUORUM_LOST=0
 quorum_restored="$(wait_for_quorum)" || {
   echo "Controller quorum did not recover within $TIMEOUT_SECONDS seconds." >&2
   exit 1
 }
-QUORUM_RESTORED=1
 printf '%s\n' "$quorum_restored" > "$RUN_DIR/controller-quorum-after.txt"
 failure_end="$(record_clock controller-quorum-restored)"
 printf '%s\n' "$failure_end" > "$RUN_DIR/fault-end-utc.txt"
