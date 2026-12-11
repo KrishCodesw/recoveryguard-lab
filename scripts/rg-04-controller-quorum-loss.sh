@@ -299,16 +299,7 @@ for ((elapsed=0; elapsed<HOLD_SECONDS; elapsed+=2)); do
   remaining=$((HOLD_SECONDS-elapsed))
   if (( remaining > 2 )); then sleep 2; else sleep "$remaining"; fi
 done
-outage_confirmed_after="$(confirmed_count)"
-tail -n "+$((ledger_lines_before+1))" "$LEDGER" | jq -s '[.[] | select(.eventType=="ACK_CONFIRMED" or .eventType=="OUTCOME_UNKNOWN" or .eventType=="SEND_ERROR")]' > "$RUN_DIR/producer-outcomes-during-outage-events.json"
-jq 'group_by(.eventType)|map({eventType:.[0].eventType,count:length})' "$RUN_DIR/producer-outcomes-during-outage-events.json" > "$RUN_DIR/producer-outcomes-during-outage.json"
-outage_confirmed_delta=$((outage_confirmed_after-outage_confirmed_before))
-jq -n --arg start "$failure_start" --arg stopped "$failure_stopped" \
-  --argjson hold "$HOLD_SECONDS" --argjson before "$outage_confirmed_before" \
-  --argjson after "$outage_confirmed_after" --argjson delta "$outage_confirmed_delta" \
-  '{startUtc:$start,majorityStoppedUtc:$stopped,configuredHoldSeconds:$hold,
-    confirmedWritesBeforeFault:$before,confirmedWritesAfterHold:$after,
-    confirmedWritesDuringOutage:$delta}' > "$RUN_DIR/outage-observation.json"
+
 broker_listener_preflight
 for service in "${BROKERS[@]}"; do container_running "$service"; done
 
@@ -324,6 +315,22 @@ printf '%s\n' "$failure_end" > "$RUN_DIR/fault-end-utc.txt"
 ground_truth failure-end --failure-id "$failure_id" --result completed \
   --details "Three-voter controller quorum restored; six broker-only nodes remained running."
 FAILURE_ENDED=1
+
+outage_confirmed_after="$(confirmed_count)"
+tail -n "+$((ledger_lines_before+1))" "$LEDGER" | jq -s '[.[] | select(.eventType=="ACK_CONFIRMED" or .eventType=="OUTCOME_UNKNOWN" or .eventType=="SEND_ERROR")]' > "$RUN_DIR/producer-outcomes-during-outage-events.json"
+jq 'group_by(.eventType)|map({eventType:.[0].eventType,count:length})' "$RUN_DIR/producer-outcomes-during-outage-events.json" > "$RUN_DIR/producer-outcomes-during-outage.json"
+outage_confirmed_delta=$((outage_confirmed_after-outage_confirmed_before))
+fault_start_epoch="$(date -u -d "$failure_start" +%s)"
+fault_end_epoch="$(date -u -d "$failure_end" +%s)"
+fault_duration_seconds=$((fault_end_epoch-fault_start_epoch))
+jq -n --arg start "$failure_start" --arg stopped "$failure_stopped" --arg end "$failure_end" \
+  --argjson duration "$fault_duration_seconds" --argjson hold "$HOLD_SECONDS" \
+  --argjson before "$outage_confirmed_before" --argjson after "$outage_confirmed_after" \
+  --argjson delta "$outage_confirmed_delta" \
+  '{startUtc:$start,majorityStoppedUtc:$stopped,endUtc:$end,durationSeconds:$duration,
+    configuredHoldSeconds:$hold,confirmedWritesBeforeFault:$before,
+    confirmedWritesAtQuorumRestore:$after,confirmedWritesDuringOutage:$delta}' \
+  > "$RUN_DIR/outage-observation.json"
 
 wait_for_brokers
 for service in "${CONTROLLERS[@]}"; do container_running "$service"; done
