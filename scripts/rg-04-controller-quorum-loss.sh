@@ -168,7 +168,14 @@ wait_for_quorum() {
 }
 
 confirmed_count() {
-  jq -s '[.[]|select(.eventType=="ACK_CONFIRMED")]|length' "$LEDGER"
+  # The producer appends JSONL while this function reads it. Ignore the
+  # final unterminated line so jq never parses a record mid-write.
+  jq -Rsc '
+    split("\n")[:-1]
+    | map(select(length > 0) | fromjson)
+    | map(select(.eventType == "ACK_CONFIRMED"))
+    | length
+  ' "$LEDGER"
 }
 record_clock() {
   local event="$1" timestamp
@@ -301,7 +308,10 @@ for service in "${FAILED_CONTROLLERS[@]}"; do
   fi
 done
 container_running rg02-controller-1
-healthy_brokers
+# Kafka Admin requests can fail when controller quorum is unavailable.
+# Prove broker process and listener availability without requiring metadata.
+for service in "${BROKERS[@]}"; do container_running "$service"; done
+broker_listener_preflight
 dc ps -a > "$RUN_DIR/topology-during-outage.txt"
 # Two of three controller voters are stopped. A metadata mutation must
 # fail because the remaining controller cannot commit a new metadata record.
