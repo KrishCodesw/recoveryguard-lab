@@ -120,6 +120,36 @@ container_stopped() {
   [[ -n "$container_id" ]] || return 1
   [[ "$(docker inspect -f '{{.State.Running}}' "$container_id")" == "false" ]]
 }
+controller_listener_preflight() {
+  local service
+  for service in "${CONTROLLERS[@]}"; do
+    dc exec -T "$service" timeout --signal=TERM 3s bash -c \
+      'exec 3<>/dev/tcp/127.0.0.1/9093' >/dev/null 2>&1
+  done
+}
+wait_for_controllers() {
+  local deadline=$((SECONDS+TIMEOUT_SECONDS)) service ready
+  while (( SECONDS < deadline )); do
+    ready=1
+    for service in "${CONTROLLERS[@]}"; do
+      if ! container_running "$service"; then ready=0; fi
+    done
+    if (( ready == 1 )) && controller_listener_preflight; then return 0; fi
+    sleep 2
+  done
+  return 1
+}
+container_state_snapshot() {
+  local service container_id
+  for service in "${CONTROLLERS[@]}" "${BROKERS[@]}"; do
+    container_id="$(dc ps -a -q "$service")"
+    if [[ -n "$container_id" ]]; then
+      docker inspect -f '{{.Name}} status={{.State.Status}} running={{.State.Running}} exit={{.State.ExitCode}} oom={{.State.OOMKilled}} error={{.State.Error}} health={{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "$container_id"
+    else
+      printf '%s\n' "$service MISSING"
+    fi
+  done
+}
 wait_for_quorum() {
   local deadline=$((SECONDS+TIMEOUT_SECONDS)) status voters
   while (( SECONDS < deadline )); do
@@ -164,6 +194,7 @@ cleanup() {
   fi
   if [[ "$COMPOSE_STARTED" -eq 1 ]]; then
     if [[ -d "$RUN_DIR" && ! -f "$RUN_DIR/compose-logs-final.log" ]]; then dc logs --no-color > "$RUN_DIR/compose-logs-final.log" 2>&1 || true; fi
+    if [[ -d "$RUN_DIR" && ! -f "$RUN_DIR/container-state-on-exit.txt" ]]; then container_state_snapshot > "$RUN_DIR/container-state-on-exit.txt" 2>&1 || true; fi
     # Restore every controller before attempting destructive Compose cleanup.
     dc start "${CONTROLLERS[@]}" >/dev/null 2>&1 || true
     if wait_for_quorum && healthy_brokers; then
@@ -202,6 +233,7 @@ grep -Eq 'MaxFollowerLag:[[:space:]]*0([[:space:]]|$)' "$RUN_DIR/controller-quor
 grep -Eq 'CurrentVoters:.*1.*2.*3' "$RUN_DIR/controller-quorum-before.txt"
 for service in "${CONTROLLERS[@]}"; do container_running "$service"; done
 for service in "${BROKERS[@]}"; do container_running "$service"; done
+controller_listener_preflight
 broker_listener_preflight
 dc ps -a > "$RUN_DIR/topology-started.txt"
 
@@ -305,6 +337,12 @@ for service in "${BROKERS[@]}"; do container_running "$service"; done
 
 echo "Restoring the two controller-only nodes."
 dc start "${FAILED_CONTROLLERS[@]}" > "$RUN_DIR/controller-restore.log"
+container_state_snapshot > "$RUN_DIR/container-state-after-start.txt" 2>&1 || true
+wait_for_controllers || {
+  container_state_snapshot > "$RUN_DIR/container-state-restore-timeout.txt" 2>&1 || true
+  echo "Controller containers or controller listeners did not recover within $TIMEOUT_SECONDS seconds." >&2
+  exit 1
+}
 quorum_restored="$(wait_for_quorum)" || {
   echo "Controller quorum did not recover within $TIMEOUT_SECONDS seconds." >&2
   exit 1
@@ -350,6 +388,7 @@ done
 }
 admin rg02-controller-1 kafka-topics.sh --describe --topic "$TOPIC" > "$RUN_DIR/topic-after.txt"
 dc ps -a > "$RUN_DIR/topology-after.txt"
+container_state_snapshot > "$RUN_DIR/container-state-after-verification.txt" 2>&1 || true
 
 producer_exit=0
 wait "$PRODUCER_PID" || producer_exit=$?
