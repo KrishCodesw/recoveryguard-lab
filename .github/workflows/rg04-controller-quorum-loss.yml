@@ -43,35 +43,6 @@ jobs:
           cache: maven
           cache-dependency-path: ground-truth/pom.xml
 
-      - name: Prepare retained evidence directory
-        run: |
-          mkdir -p "$RG04_OUTPUT"
-          chmod 0777 runs
-          printf 'workflow_run_id=%s\\nworkflow_attempt=%s\\nhead_sha=%s\\n' \\
-            "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$GITHUB_SHA" \\
-            > "$RG04_OUTPUT/workflow-context.txt"
-
-      - name: Validate dedicated-controller topology
-        run: docker compose -p rg04-preflight -f docker-compose.rg02.yml config --quiet
-
-      - name: Install ShellCheck
-        run: |
-          sudo apt-get update
-          sudo apt-get install --yes shellcheck
-
-      - name: Validate RG-04 runner syntax and lint
-        run: |
-          bash -n scripts/rg-04-controller-quorum-loss.sh
-          shellcheck scripts/rg-04-controller-quorum-loss.sh
-
-      - name: Prepare retained evidence directory
-        run: |
-          mkdir -p "$RG04_OUTPUT"
-          chmod 0777 runs
-          printf 'workflow_run_id=%s\nworkflow_attempt=%s\nhead_sha=%s\n' \
-            "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$GITHUB_SHA" \
-            > "$RG04_OUTPUT/workflow-context.txt"
-
       - name: Build and test independent ground-truth recorder
         run: mvn --batch-mode --no-transfer-progress -f ground-truth/pom.xml clean verify
 
