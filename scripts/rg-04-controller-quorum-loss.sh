@@ -130,7 +130,7 @@ cleanup() {
     wait "$PRODUCER_PID" 2>/dev/null || true
   fi
   if [[ "$COMPOSE_STARTED" -eq 1 ]]; then
-    if [[ -d "$RUN_DIR" ]]; then dc logs --no-color > "$RUN_DIR/compose-logs-final.log" 2>&1 || true; fi
+    if [[ -d "$RUN_DIR" && ! -f "$RUN_DIR/compose-logs-final.log" ]]; then dc logs --no-color > "$RUN_DIR/compose-logs-final.log" 2>&1 || true; fi
     # Restore every controller before attempting destructive Compose cleanup.
     dc start "${CONTROLLERS[@]}" >/dev/null 2>&1 || true
     if wait_for_quorum && healthy_brokers; then
@@ -357,9 +357,10 @@ jq -n --arg runId "$RUN_ID" --arg topic "$TOPIC" \
     independentVerification:$report[0]
   }' > "$RUN_DIR/scenario.json"
 
+dc logs --no-color > "$RUN_DIR/compose-logs-final.log" 2>&1 || true
 (
   cd "$RUN_DIR"
-  tmp_evidence="$(mktemp)"
+  tmp_evidence="$(mktemp "$OUTPUT_DIR/.rg04-evidence.XXXXXX")"
   trap 'rm -f "$tmp_evidence"' EXIT
   find . -type f ! -name evidence.sha256 -print0 | sort -z | xargs -0 sha256sum > "$tmp_evidence"
   mv "$tmp_evidence" evidence.sha256
