@@ -163,7 +163,7 @@ echo "Preflight: controller-only targets, broker-only nodes, quorum and broker h
 controller_roles_preflight
 broker_preflight
 quorum_status > "$RUN_DIR/controller-quorum-before.txt"
-dc exec -T rg02-controller-1 bash -c 'command -v timeout >/dev/null'
+dc exec -T rg02-controller-1 timeout --version >/dev/null
 grep -Eq 'LeaderId:[[:space:]]*[0-9]+' "$RUN_DIR/controller-quorum-before.txt"
 grep -Eq 'CurrentVoters:.*1.*2.*3' "$RUN_DIR/controller-quorum-before.txt"
 for service in "${CONTROLLERS[@]}"; do container_running "$service"; done
