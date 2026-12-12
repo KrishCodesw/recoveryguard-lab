@@ -397,6 +397,12 @@ During the outage, broker liveness is checked through process state and TCP list
 
 ## RG-05 — ELR-aware leader recovery after multiple failures
 
+<escape>**Status: BLOCKED — runtime proof and persistent broker storage are required.**</escape>
+
+The feasibility review in [`docs/rg-05-feasibility.md`](rg-05-feasibility.md) confirms that Kafka 4.4.0 exposes the required ELR feature and observation APIs, but the Lab has not verified the live cluster's finalized ELR feature level or partition ELR fields, and no ELR-eligible multi-failure sequence has been reproduced. The existing six-broker profile stores broker logs on container `tmpfs`, which is lost when a broker container stops; therefore Candidate A/B stop-start recovery cannot preserve the candidate's data. The combined three-node profile is also unsuitable because removing two brokers removes the controller majority. Do not implement or run the RG-05 scenario until a safe persistent-storage or validated network-only fault design is established and live preflight evidence is retained. The milestone owner must collect the live feature-level and partition-state output, validate storage survival, and complete a dry run before three isolated repetitions can be attempted.
+
+**Decision:** BLOCKED. No RG-05 runner, workflow, or runtime changes are included in this milestone.
+
 **Priority:** Advanced  
 **Lab profile:** Kafka 4.4.0; separate run manifest and ELR capability preflight
 
@@ -710,7 +716,7 @@ The artifacts contain the manifests, event ledgers, reassignment and partition-s
 | RG-02 | Six-broker dedicated-controller profile; throttled reassignment runner and independent ledger/verifier | Three clean 32,000-record repetitions; 96,000/96,000 confirmed writes preserved; second broker failure during active reassignment; final target placement and throttle cleanup verified; runs [47798412601](https://github.com/KrishCodesw/recoveryguard-lab/actions/runs/47798412601) and [47628225997](https://github.com/KrishCodesw/recoveryguard-lab/actions/runs/47628225997) | Lab acceptance passed for P2 assertions; Product integration not run |
 | RG-03 | Not implemented | None | BLOCKED — shared data/metadata path; requires isolated data-volume fault testing |
 | RG-04 | Dedicated-controller runner with role preflight, controller-majority stop, metadata-mutation probe, producer-outcome capture, quorum restoration, and independent ledger verification | Three isolated repetitions are defined in CI; no completed run evidence yet | Implementation added in P7; acceptance pending three passing repetitions |
-| RG-05 | Not implemented | None | Open; requires actual ELR state and eligibility evidence |
+| RG-05 | Not implemented (feasibility review only) | None; no live ELR preflight or valid recovery run | BLOCKED — live finalized ELR/partition-state proof is missing and broker `tmpfs` storage is lost on container stop; see [feasibility review](rg-05-feasibility.md) |
 | RG-06 | Toxiproxy acknowledgement-uncertainty runner | Five Lab repetitions; five confirmed writes preserved and five unknown outcomes found | Lab acceptance passed; five-run Product integration passed in [47523018475](https://github.com/KrishCodesw/recoveryguard/actions/runs/47523018475) and [47612092604](https://github.com/KrishCodesw/recoveryguard/actions/runs/47612092604) |
 | RG-07 | Not implemented | None | BLOCKED — one-host topology; requires independent VMs or cloud/Kubernetes AZs |
 | RG-08 | Short follower-outage and observation-gap runner | Five isolated runs; 75,000/75,000 confirmed writes preserved; high-frequency monitor observed ISR 3→2→3 while sparse endpoints matched | Lab acceptance passed; five-run Product integration passed in [47523018475](https://github.com/KrishCodesw/recoveryguard/actions/runs/47523018475) and [47612092604](https://github.com/KrishCodesw/recoveryguard/actions/runs/47612092604) |
