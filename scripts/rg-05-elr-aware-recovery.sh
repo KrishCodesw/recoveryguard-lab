@@ -31,7 +31,21 @@ mkdir -p "$OUTPUT_DIR/reports"
 [[ ! -e "$RUN_DIR" ]] || { echo "Run directory already exists: $RUN_DIR" >&2; exit 2; }
 
 dc() { docker compose --project-name "$PROJECT" -f docker-compose.rg02.yml "$@"; }
-admin() { dc exec -T rg02-controller-1 "/opt/kafka/bin/$1" --bootstrap-server "$INTERNAL" "${@:2}"; }
+internal_bootstrap() {
+  local broker endpoint result="" isolated
+  for broker in "${BROKERS[@]}"; do
+    isolated=0
+    for endpoint in "${DISCONNECTED[@]}"; do
+      [[ -n "$endpoint" && "$endpoint" == "$broker" ]] && isolated=1
+    done
+    [[ "$isolated" -eq 1 ]] && continue
+    [[ -n "$result" ]] && result+=","
+    result+="rg02-broker-$broker:19092"
+  done
+  [[ -n "$result" ]] || { echo "No reachable broker bootstrap endpoints remain." >&2; return 1; }
+  printf "%s\\n" "$result"
+}
+admin() { local bootstrap; bootstrap="$(internal_bootstrap)"; dc exec -T rg02-controller-1 "/opt/kafka/bin/$1" --bootstrap-server "$bootstrap" "${@:2}"; }
 describe_topic() { admin kafka-topics.sh --describe --topic "$TOPIC"; }
 quorum() { dc exec -T rg02-controller-1 /opt/kafka/bin/kafka-metadata-quorum.sh --bootstrap-controller rg02-controller-1:9093 describe --status; }
 service_for() { case "$1" in 101|102|103|104|105|106) echo "rg02-broker-$1";; *) return 1;; esac; }
