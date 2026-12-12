@@ -1,7 +1,7 @@
 # RG-05 ELR feasibility spike
 
 **Decision: FEASIBLE for controlled network-isolation testing; three-run recovery acceptance is pending.**  
-**Review time-box:** 60 minutes of repository and Kafka 4.4.0 API review. Live Kafka preflight was executed in GitHub Actions; the fault sequence is now implemented and awaiting its first CI run.  
+**Review and validation:** Repository/API review plus a successful live Kafka 4.4.0 preflight. The three-run recovery workflow is awaiting its first completed CI run.  
 **Scope:** Live Kafka preflight, per-broker storage correction, ELR-aware network-fault runner, and three-repetition workflow. No Product or verdict changes.
 
 ## 1. Decision summary
@@ -14,9 +14,9 @@ The published Kafka 4.4.0 contract supports the required observation path:
 - Kafka 4.4.0 `TopicPartitionInfo` exposes `elr()` and `lastKnownElr()`.
 - The Kafka topic describe output/API can expose the partition ELR fields.
 
-This proves Kafka 4.4.0 has the required feature and API surface. It does **not** prove that the Lab's running Compose cluster has finalized ELR level 1, that the running broker image returns both partition fields, or that the proposed failure sequence creates and elects an ELR candidate.
+This proves Kafka 4.4.0 has the required feature and API surface. The live `rg05-preflight.yml` CI run then confirmed finalized level 1, exposed the partition ELR fields, and independently verified 100/100 baseline writes. Baseline `Elr` and `LastKnownElr` values were empty before any failure, which is expected.
 
-**RG-05 is therefore BLOCKED, not FEASIBLE.** The broker-storage configuration blocker has now been addressed in the P9 branch: each of the six broker services has its own project-scoped named volume at `/tmp/kraft-broker-logs`, separate from the controller volumes. The existing RG-02 CI workflow is triggered by this Compose change and exercises broker stop/start with independent record verification. This configuration is not considered validated until that workflow passes. Remaining blockers are (1) a real run against the pinned `apache/kafka:4.4.0` image with retained finalized-feature and partition-state output, (2) an observed ELR candidate under a controlled fault, and (3) a valid multi-failure recovery run with independent ledger verification. **Owner: Krish Jain (Lab milestone owner)** will collect the live preflight and recovery evidence before this milestone can be accepted. Do not mark RG-05 complete from API documentation alone.
+**RG-05 is FEASIBLE for a controlled network-isolation experiment.** The runner and three-repetition workflow are now implemented. The milestone remains unaccepted until all three runs demonstrate a candidate in `Elr`, elect that candidate after both ISR members are isolated, restore all replicas, and pass independent ledger verification. The original broker-storage stop/start concern is avoided by this scenario's network-only fault model; the broker processes and their mounted log volumes remain running. The per-broker named-volume change is retained for RG-02 restart testing.
 
 ## 2. Repository preflight findings
 
