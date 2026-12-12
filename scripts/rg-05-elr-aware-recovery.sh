@@ -1,0 +1,280 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+RUN_ID="${1:?RUN_ID required}"
+TOPIC="${2:?TOPIC required}"
+OUTPUT_DIR="${3:?OUTPUT_DIR required}"
+PROJECT="${RG05_COMPOSE_PROJECT:-recoveryguard-rg05}"
+JAR="ground-truth/target/ground-truth-0.1.0-SNAPSHOT.jar"
+COUNT="${RG05_RECORD_COUNT:-300}"
+TIMEOUT="${RG05_STATE_TIMEOUT_SECONDS:-90}"
+BROKERS=(101 102 103 104 105 106)
+INTERNAL="rg02-broker-101:19092,rg02-broker-102:19092,rg02-broker-103:19092,rg02-broker-104:19092,rg02-broker-105:19092,rg02-broker-106:19092"
+EXTERNAL="localhost:29101,localhost:29102,localhost:29103,localhost:29104,localhost:29105,localhost:29106"
+RUN_DIR="$OUTPUT_DIR/$RUN_ID"
+REPORT="$OUTPUT_DIR/reports/$RUN_ID-verification.json"
+BUNDLE="$OUTPUT_DIR/reports/$RUN_ID-evidence.json"
+FAILURE_PREFIX="rg05-$RUN_ID"
+DISCONNECTED=()
+FAILURE_IDS=()
+FAILURE_ENDED=()
+
+[[ "$RUN_ID" =~ ^[A-Za-z0-9._-]{1,80}$ && "$TOPIC" =~ ^[A-Za-z0-9._-]{1,249}$ ]] || { echo "Invalid run ID or topic." >&2; exit 2; }
+case "$OUTPUT_DIR" in runs|runs/*) ;; *) echo "OUTPUT_DIR must be under runs/." >&2; exit 2 ;; esac
+[[ "$COUNT" =~ ^[1-9][0-9]*$ && "$TIMEOUT" =~ ^[1-9][0-9]*$ ]] || exit 2
+command -v jq >/dev/null && command -v docker >/dev/null
+[[ -s "$JAR" ]] || { echo "Build ground-truth JAR first." >&2; exit 2; }
+mkdir -p "$OUTPUT_DIR/reports"
+[[ ! -e "$RUN_DIR" ]] || { echo "Run directory already exists: $RUN_DIR" >&2; exit 2; }
+
+dc() { docker compose --project-name "$PROJECT" -f docker-compose.rg02.yml "$@"; }
+admin() { dc exec -T rg02-controller-1 "/opt/kafka/bin/$1" --bootstrap-server "$INTERNAL" "${@:2}"; }
+describe_topic() { admin kafka-topics.sh --describe --topic "$TOPIC"; }
+quorum() { dc exec -T rg02-controller-1 /opt/kafka/bin/kafka-metadata-quorum.sh --bootstrap-controller rg02-controller-1:9093 describe --status; }
+service_for() { case "$1" in 101|102|103|104|105|106) echo "rg02-broker-$1";; *) return 1;; esac; }
+partition_line() { awk '/Partition: 0/ && /Leader:/ && /Replicas:/ && /Isr:/ {print; exit}'; }
+field() { awk -v key="$1" '{for(i=1;i<=NF;i++) if($i==key){v=$(i+1);gsub(/[,\[\]]/,"",v);print v;exit}}'; }
+snapshot() {
+  local phase="$1" desc line now
+  desc="$(describe_topic)"
+  line="$(printf '%s\n' "$desc" | partition_line)"
+  now="$(date -u +%Y-%m-%dT%H:%M:%S.%3NZ)"
+  printf '%s\n' "$desc" > "$RUN_DIR/partition-state-$phase.txt"
+  jq -cn --arg phase "$phase" --arg observedAt "$now" --arg description "$desc" \
+    --argjson controllerQuorum "$(quorum | sed -n '/^ClusterId:/,$p' | jq -Rs 'split("\n")|map(select(length>0))')" \
+    '{phase:$phase,observedAt:$observedAt,topicDescription:$description,controllerQuorum:$controllerQuorum}' \
+    >> "$RUN_DIR/state-timeline.jsonl"
+  printf '%s\n' "$line"
+}
+isr_has() { local value=",$1,"; [[ "$value" == *",$2,"* ]]; }
+elr_has() { local value=",$1,"; [[ "$value" == *",$2,"* ]]; }
+
+container_network() {
+  local service="$1" cid
+  cid="$(dc ps -q "$service")"
+  [[ -n "$cid" ]] || { echo "No container for $service" >&2; return 1; }
+  local network
+  network="$(docker inspect -f '{{range $name, $value := .NetworkSettings.Networks}}{{$name}}{{end}}' "$cid")"
+  [[ -n "$network" ]] || { echo "No Docker network found for $service" >&2; return 1; }
+  printf '%s|%s\n' "$cid" "$network"
+}
+disconnect_broker() {
+  local broker="$1" phase="$2" service cid network failure_id
+  service="$(service_for "$broker")"
+  IFS='|' read -r cid network <<< "$(container_network "$service")"
+  failure_id="$FAILURE_PREFIX-$phase"
+  java -jar "$JAR" failure-start --output-dir "$OUTPUT_DIR" --run-id "$RUN_ID" \
+    --failure-id "$failure_id" --target "$service" --action network-disconnect \
+    --details "Disconnect broker from the Compose data network; container and broker volume remain running."
+  docker network disconnect "$network" "$cid"
+  DISCONNECTED+=("$broker")
+  FAILURE_IDS+=("$failure_id")
+  FAILURE_ENDED+=(0)
+  jq -cn --arg phase "$phase" --arg service "$service" --arg container "$cid" \
+    --arg network "$network" --argjson broker "$broker" \
+    '{phase:$phase,brokerId:$broker,service:$service,containerId:$container,network:$network,action:"network-disconnect"}' \
+    >> "$RUN_DIR/network-faults.jsonl"
+}
+reconnect_broker() {
+  local broker="$1" i service cid network
+  service="$(service_for "$broker")"
+  IFS='|' read -r cid network <<< "$(container_network "$service")"
+  docker network connect --alias "$service" "$network" "$cid"
+  for i in "${!DISCONNECTED[@]}"; do
+    if [[ "${DISCONNECTED[$i]}" == "$broker" ]]; then unset 'DISCONNECTED[i]'; fi
+  done
+  # Preserve array indices for the failure recorder mapping.
+  for i in "${!FAILURE_IDS[@]}"; do
+    if [[ "${FAILURE_IDS[$i]}" == "$FAILURE_PREFIX-$CURRENT_PHASE" && "${FAILURE_ENDED[$i]}" == "0" ]]; then
+      java -jar "$JAR" failure-end --output-dir "$OUTPUT_DIR" --run-id "$RUN_ID" \
+        --failure-id "${FAILURE_IDS[$i]}" --result completed \
+        --details "Broker network endpoint restored; broker process and persistent log volume were not restarted."
+      FAILURE_ENDED[$i]=1
+    fi
+  done
+  jq -cn --arg service "$service" --argjson broker "$broker" \
+    '{brokerId:$broker,service:$service,action:"network-reconnect"}' >> "$RUN_DIR/network-recoveries.jsonl"
+}
+reconnect_all() {
+  local broker
+  for broker in "${DISCONNECTED[@]}"; do
+    [[ -n "$broker" ]] || continue
+    CURRENT_PHASE="follower-isolation"
+    reconnect_broker "$broker" || true
+  done
+}
+cleanup() {
+  local status=$?
+  trap - EXIT
+  reconnect_all
+  exit "$status"
+}
+trap cleanup EXIT
+
+java -jar "$JAR" create --output-dir "$OUTPUT_DIR" --run-id "$RUN_ID" --topic "$TOPIC" \
+  --bootstrap-servers "$EXTERNAL" \
+  --description "RG-05 ELR-aware recovery: catch up follower, isolate it, then isolate ISR and observe ELR election." \
+  > "$OUTPUT_DIR/reports/$RUN_ID-create.json"
+mv "$OUTPUT_DIR/reports/$RUN_ID-create.json" "$RUN_DIR/run-create.json"
+jq -e --arg id "$RUN_ID" --arg topic "$TOPIC" '.runId==$id and .topic==$topic' "$RUN_DIR/manifest.json" >/dev/null
+
+echo "Checking controller quorum and all six broker endpoints."
+quorum > "$RUN_DIR/controller-quorum-before.txt"
+for broker in "${BROKERS[@]}"; do
+  service="$(service_for "$broker")"
+  dc exec -T "$service" /opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server "$service:19092" >/dev/null
+done
+dc ps -a > "$RUN_DIR/topology-before.txt"
+
+echo "Checking finalized ELR feature level."
+admin kafka-features.sh describe > "$RUN_DIR/features-before.txt"
+grep -F "eligible.leader.replicas.version" "$RUN_DIR/features-before.txt"
+grep -E "FinalizedVersionLevel:[[:space:]]*1([^0-9]|$)" "$RUN_DIR/features-before.txt"
+
+admin kafka-topics.sh --create --topic "$TOPIC" --partitions 1 --replication-factor 3 \
+  --config min.insync.replicas=2 --config cleanup.policy=delete --config retention.ms=3600000 \
+  > "$RUN_DIR/topic-create.log"
+
+java -jar "$JAR" produce --output-dir "$OUTPUT_DIR" --run-id "$RUN_ID" \
+  --count "$COUNT" --payload-bytes 256 --interval-ms 0 --producer-deadline-seconds 180 \
+  > "$RUN_DIR/producer.log" 2>&1
+jq -e --argjson count "$COUNT" '.confirmed==$count and .otherOutcomes==0' "$RUN_DIR/producer.log" >/dev/null
+
+initial="$(describe_topic)"
+printf '%s\n' "$initial" > "$RUN_DIR/partition-state-before.txt"
+line="$(printf '%s\n' "$initial" | partition_line)"
+leader="$(printf '%s\n' "$line" | field Leader:)"
+replicas="$(printf '%s\n' "$line" | field Replicas:)"
+isr="$(printf '%s\n' "$line" | field Isr:)"
+elr="$(printf '%s\n' "$line" | field Elr:)"
+last_elr="$(printf '%s\n' "$line" | field LastKnownElr:)"
+[[ -n "$leader" && -n "$replicas" && -n "$isr" ]] || { echo "Could not parse initial partition metadata." >&2; exit 1; }
+[[ "$(tr ',' '\n' <<< "$replicas" | wc -l)" -eq 3 ]] || exit 1
+[[ "$(tr ',' '\n' <<< "$isr" | wc -l)" -eq 3 ]] || { echo "Partition did not start with all RF=3 replicas in ISR." >&2; exit 1; }
+candidate=""
+for broker in ${replicas//,/ }; do
+  if [[ "$broker" != "$leader" ]]; then candidate="$broker"; break; fi
+done
+[[ -n "$candidate" ]] || exit 1
+jq -n --arg topic "$TOPIC" --argjson leader "$leader" --argjson candidate "$candidate" \
+  --argjson replicas "$(jq -Rn --arg v "$replicas" '$v|split(",")|map(tonumber)')" \
+  --argjson isr "$(jq -Rn --arg v "$isr" '$v|split(",")|map(tonumber)')" \
+  --arg elr "$elr" --arg lastKnownElr "$last_elr" \
+  '{topic:$topic,partition:0,leaderBefore:$leader,replicas:$replicas,isrBefore:$isr,elrBefore:$elr,lastKnownElrBefore:$lastKnownElr,candidateBrokerId:$candidate}' \
+  > "$RUN_DIR/candidate-selection.json"
+
+echo "Candidate broker $candidate was fully in ISR after the complete acknowledged workload."
+snapshot "before-fault" >/dev/null
+
+CURRENT_PHASE="follower-isolation"
+disconnect_broker "$candidate" "$CURRENT_PHASE"
+candidate_removed=0
+deadline=$((SECONDS+TIMEOUT))
+while (( SECONDS < deadline )); do
+  line="$(describe_topic | partition_line)"
+  current_isr="$(printf '%s\n' "$line" | field Isr:)"
+  current_elr="$(printf '%s\n' "$line" | field Elr:)"
+  snapshot "candidate-isolated" >/dev/null
+  if ! isr_has "$current_isr" "$candidate" && elr_has "$current_elr" "$candidate"; then
+    candidate_removed=1
+    break
+  fi
+  sleep 2
+done
+[[ "$candidate_removed" -eq 1 ]] || {
+  echo "Candidate $candidate did not appear in Elr after leaving ISR; refusing to claim ELR eligibility." >&2
+  exit 1
+}
+printf '%s\n' "$line" > "$RUN_DIR/partition-state-candidate-elr.txt"
+jq -n --argjson candidate "$candidate" --argjson isr "$(jq -Rn --arg v "$current_isr" '$v|split(",")|map(select(length>0)|tonumber)')" \
+  --argjson elr "$(jq -Rn --arg v "$current_elr" '$v|split(",")|map(select(length>0)|tonumber)')" \
+  '{candidateBrokerId:$candidate,isr:$isr,elr:$elr,candidateObservedInElr:($elr|index($candidate)!=null)}' \
+  > "$RUN_DIR/candidate-eligibility.json"
+
+remaining_isr=()
+IFS=',' read -r -a isr_members <<< "$current_isr"
+for broker in "${isr_members[@]}"; do [[ -n "$broker" ]] && remaining_isr+=("$broker"); done
+[[ "${#remaining_isr[@]}" -eq 2 ]] || { echo "Expected exactly two ISR brokers after candidate isolation." >&2; exit 1; }
+for broker in "${remaining_isr[@]}"; do
+  CURRENT_PHASE="isr-broker-$broker"
+  disconnect_broker "$broker" "$CURRENT_PHASE"
+  snapshot "isr-broker-$broker-isolated" >/dev/null
+done
+
+all_isr_down=0
+deadline=$((SECONDS+TIMEOUT))
+while (( SECONDS < deadline )); do
+  line="$(describe_topic | partition_line)"
+  current_isr="$(printf '%s\n' "$line" | field Isr:)"
+  if [[ -z "$current_isr" ]]; then all_isr_down=1; break; fi
+  sleep 2
+done
+[[ "$all_isr_down" -eq 1 ]] || { echo "ISR members did not leave ISR after isolation." >&2; exit 1; }
+printf '%s\n' "$line" > "$RUN_DIR/partition-state-all-isr-isolated.txt"
+snapshot "all-isr-isolated" >/dev/null
+quorum > "$RUN_DIR/controller-quorum-during-election.txt"
+
+CURRENT_PHASE="follower-isolation"
+reconnect_broker "$candidate"
+elected=0
+deadline=$((SECONDS+TIMEOUT))
+while (( SECONDS < deadline )); do
+  line="$(describe_topic | partition_line)"
+  current_leader="$(printf '%s\n' "$line" | field Leader:)"
+  snapshot "post-candidate-reconnect" >/dev/null
+  if [[ "$current_leader" == "$candidate" ]]; then elected=1; break; fi
+  sleep 2
+done
+[[ "$elected" -eq 1 ]] || {
+  echo "ELR candidate $candidate did not become leader after reconnect." >&2
+  exit 1
+}
+printf '%s\n' "$line" > "$RUN_DIR/partition-state-after-election.txt"
+jq -n --argjson candidate "$candidate" --argjson leader "$current_leader" \
+  --arg state "$(cat "$RUN_DIR/partition-state-after-election.txt")" \
+  '{candidateBrokerId:$candidate,electedLeaderId:$leader,elrElectionObserved:($candidate==$leader),partitionState:$state}' \
+  > "$RUN_DIR/elr-election-result.json"
+
+# Restore all isolated ISR brokers, without restarting any broker container.
+for broker in "${remaining_isr[@]}"; do
+  CURRENT_PHASE="isr-broker-$broker"
+  reconnect_broker "$broker"
+done
+for broker in "${BROKERS[@]}"; do
+  service="$(service_for "$broker")"
+  dc exec -T "$service" /opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server "$service:19092" >/dev/null
+done
+quorum > "$RUN_DIR/controller-quorum-after.txt"
+final_ok=0
+deadline=$((SECONDS+TIMEOUT))
+while (( SECONDS < deadline )); do
+  line="$(describe_topic | partition_line)"
+  final_isr="$(printf '%s\n' "$line" | field Isr:)"
+  if [[ "$(tr ',' '\n' <<< "$final_isr" | sed '/^$/d' | wc -l)" -eq 3 ]]; then final_ok=1; break; fi
+  sleep 2
+done
+[[ "$final_ok" -eq 1 ]] || { echo "All three replicas did not rejoin ISR after recovery." >&2; exit 1; }
+printf '%s\n' "$line" > "$RUN_DIR/partition-state-after-replica-recovery.txt"
+
+java -jar "$JAR" verify --output-dir "$OUTPUT_DIR" --run-id "$RUN_ID" \
+  --report "$REPORT" --evidence-bundle "$BUNDLE" --timeout-ms 120000 \
+  > "$RUN_DIR/verifier.log"
+jq -e --argjson count "$COUNT" '.status=="PASS" and .scanComplete==true \
+  and .confirmedWrites==$count and .preservedWrites==$count and .missingConfirmedWrites==0 \
+  and .payloadMismatches==0 and .locationMismatches==0 and .duplicateRecordIds==0 \
+  and .unknownOutcomesFound==0 and .unresolvedIntentsFound==0 \
+  and .contradictoryProducerOutcomes==0' "$REPORT" >/dev/null
+
+jq -n --arg runId "$RUN_ID" --arg topic "$TOPIC" --argjson candidate "$candidate" \
+  --argjson count "$COUNT" --slurpfile eligibility "$RUN_DIR/candidate-eligibility.json" \
+  --slurpfile election "$RUN_DIR/elr-election-result.json" --slurpfile verification "$REPORT" \
+  '{schemaVersion:1,scenarioId:"RG-05",runId:$runId,kafkaVersion:"4.4.0",topic:$topic, \
+    failureModel:"network-isolation; broker processes and named volumes remain running", \
+    candidate:$eligibility[0],election:$election[0], \
+    workload:{confirmedWrites:$count,acks:"all",minInsyncReplicas:2}, \
+    independentVerification:$verification[0]}' > "$RUN_DIR/scenario.json"
+(
+  cd "$RUN_DIR"
+  find . -type f ! -name evidence.sha256 -print0 | sort -z | xargs -0 sha256sum > evidence.sha256
+)
+echo "RG-05 PASS: observed ELR candidate $candidate elected leader; independent ledger verification passed."
