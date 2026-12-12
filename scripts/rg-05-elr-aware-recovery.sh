@@ -99,7 +99,7 @@ reconnect_all() {
   local broker
   for broker in "${DISCONNECTED[@]}"; do
     [[ -n "$broker" ]] || continue
-    CURRENT_PHASE="follower-isolation"
+    if [[ "$broker" == "${candidate:-}" ]]; then CURRENT_PHASE="follower-isolation"; else CURRENT_PHASE="isr-broker-$broker"; fi
     reconnect_broker "$broker" || true
   done
 }
