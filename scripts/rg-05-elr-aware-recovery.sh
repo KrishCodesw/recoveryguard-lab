@@ -43,7 +43,7 @@ internal_bootstrap() {
     result+="rg02-broker-$broker:19092"
   done
   [[ -n "$result" ]] || { echo "No reachable broker bootstrap endpoints remain." >&2; return 1; }
-  printf "%s\\n" "$result"
+  printf "%s\n" "$result"
 }
 admin() { local bootstrap; bootstrap="$(internal_bootstrap)"; dc exec -T rg02-controller-1 "/opt/kafka/bin/$1" --bootstrap-server "$bootstrap" "${@:2}"; }
 describe_topic() { admin kafka-topics.sh --describe --topic "$TOPIC"; }
