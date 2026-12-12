@@ -33,7 +33,7 @@ describe_topic() { admin kafka-topics.sh --describe --topic "$TOPIC"; }
 quorum() { dc exec -T rg02-controller-1 /opt/kafka/bin/kafka-metadata-quorum.sh --bootstrap-controller rg02-controller-1:9093 describe --status; }
 service_for() { case "$1" in 101|102|103|104|105|106) echo "rg02-broker-$1";; *) return 1;; esac; }
 partition_line() { awk '/Partition: 0/ && /Leader:/ && /Replicas:/ && /Isr:/ {print; exit}'; }
-field() { awk -v key="$1" '{for(i=1;i<=NF;i++) if($i==key){v=$(i+1);gsub(/[,\[\]]/,"",v);print v;exit}}'; }
+field() { awk -v key="$1" '{for(i=1;i<=NF;i++) if($i==key){v=$(i+1);if(v ~ /:$/) exit;gsub(/\[|\]/,"",v);print v;exit}}'; }
 snapshot() {
   local phase="$1" desc line now
   desc="$(describe_topic)"
