@@ -1,7 +1,7 @@
 # RG-05 ELR feasibility spike
 
 **Decision: FEASIBLE for controlled network-isolation testing; three-run recovery acceptance is pending.**  
-**Review and validation:** Repository/API review plus a successful live Kafka 4.4.0 preflight. The three-run recovery workflow is awaiting its first completed CI run.  
+**Review and validation:** Repository/API review, a successful live Kafka 4.4.0 preflight, and one failed recovery attempt. The first recovery attempt exposed an incorrect ELR setup sequence. The runner now stages a first follower outage before it isolates the intended ELR candidate. Three-run recovery acceptance is still pending.  
 **Scope:** Live Kafka preflight, per-broker storage correction, ELR-aware network-fault runner, and three-repetition workflow. No Product or verdict changes.
 
 ## 1. Decision summary
@@ -14,7 +14,7 @@ The published Kafka 4.4.0 contract supports the required observation path:
 - Kafka 4.4.0 `TopicPartitionInfo` exposes `elr()` and `lastKnownElr()`.
 - The Kafka topic describe output/API can expose the partition ELR fields.
 
-This proves Kafka 4.4.0 has the required feature and API surface. The live `rg05-preflight.yml` CI run then confirmed finalized level 1, exposed the partition ELR fields, and independently verified 100/100 baseline writes. Baseline `Elr` and `LastKnownElr` values were empty before any failure, which is expected.
+This proves Kafka 4.4.0 has the required feature and API surface. The live `rg05-preflight.yml` CI run confirmed finalized level 1, exposed the partition ELR fields, and independently verified 100/100 baseline writes. Baseline `Elr` and `LastKnownElr` values were empty before any failure, which is expected. The first recovery run failed because the runner isolated the intended candidate while the ISR still had two members. With `min.insync.replicas=2`, this does not add the removed replica to ELR.
 
 **RG-05 is FEASIBLE for a controlled network-isolation experiment.** The runner and three-repetition workflow are now implemented. The milestone remains unaccepted until all three runs demonstrate a candidate in `Elr`, elect that candidate after both ISR members are isolated, restore all replicas, and pass independent ledger verification. The original broker-storage stop/start concern is avoided by this scenario's network-only fault model; the broker processes and their mounted log volumes remain running. The per-broker named-volume change is retained for RG-02 restart testing.
 
@@ -101,36 +101,51 @@ The output must include the partition's `Elr` and `LastKnownElr` fields. Empty v
 
 No sample output is presented as a Lab result. The only observed outputs in this spike are the configuration values in Section 2 and the API definitions in Section 6.
 
-## 4. Implemented ELR-aware recovery runner\n\n[`scripts/rg-05-elr-aware-recovery.sh`](../scripts/rg-05-elr-aware-recovery.sh) implements a controlled network-isolation sequence. It creates a unique RF=3 topic with `min.insync.replicas=2`, writes a bounded `acks=all` workload, confirms all three replicas are in ISR, and selects a non-leader follower only after the producer completes. It disconnects that follower from the Compose data network without stopping its container, waits until it leaves ISR and is explicitly present in `Elr`, then disconnects both remaining ISR brokers. The three dedicated controllers remain running. It reconnects the candidate and requires its broker ID to become the partition leader before restoring the other replicas. The script records before/during/after partition state and controller quorum, failure start/end markers, network endpoint identity, run manifest, independent verifier report, evidence bundle, and SHA-256 checksums. Cleanup reconnects any isolated broker even after an error.\n\n[`.github/workflows/rg05-elr-recovery.yml`](../.github/workflows/rg05-elr-recovery.yml) runs three unique topics and run IDs sequentially on one isolated topology. A repetition fails closed if the candidate never appears in `Elr`, if the candidate does not become leader, if all replicas do not recover, or if the independent ledger verifier reports missing or mismatched records. The three-run CI result is pending; no recovery outcome is claimed yet.\n\n## 5. Failure sequences assessed
+## 4. Implemented ELR-aware recovery runner
 
-No failure sequence was executed in this spike. The following are candidate sequences for a later controlled run.
+[`scripts/rg-05-elr-aware-recovery.sh`](../scripts/rg-05-elr-aware-recovery.sh) implements a controlled network-isolation sequence on the dedicated-controller/six-broker profile. It creates a unique RF=3 topic with `min.insync.replicas=2`, writes a bounded `acks=all` workload, and confirms that all three replicas are in the ISR.
 
-### Candidate A — retain a caught-up out-of-ISR replica, then fail the ISR
+The runner selects two followers:
+1. It isolates the precondition follower. The ISR must fall from three to two. The intended candidate must remain in the ISR, and ELR must remain empty.
+2. It isolates the intended candidate. The ISR must fall from two to one. The runner requires the candidate broker ID to appear in the actual `Elr` field.
+3. It isolates the final ISR member. The ISR must become empty while all three dedicated controllers remain healthy.
+4. It reconnects the candidate. The candidate must become the partition leader while the other brokers remain isolated.
+5. It reconnects the other brokers and waits for all three replicas to return to the ISR.
 
-**Status: NOT YET VALIDATED.** The P9 branch now mounts a distinct UID/GID-1000 tmpfs-backed named volume for each broker. First pass the broker stop/start persistence check in RG-02 CI and inspect the candidate's mount and log segments before/after restart. Until then, do not interpret a stop/start sequence as ELR recovery.
+This order follows Kafka's ELR update rule. Kafka adds replicas removed from the current ISR to ELR when the proposed ISR falls below `min.insync.replicas`. The previous runner isolated the candidate first. That reduced ISR from three to two, which did not cross the minimum. The candidate therefore did not enter ELR.
+
+The runner records partition state before, during, and after each transition; controller quorum; failure start/end markers; network endpoint identity; the run manifest; independent verifier report; evidence bundle; and SHA-256 checksums. Cleanup reconnects every isolated broker after an error.
+
+[`.github/workflows/rg05-elr-recovery.yml`](../.github/workflows/rg05-elr-recovery.yml) runs three unique topics and run IDs on one isolated topology. A repetition fails closed if the precondition state is invalid, the candidate does not appear in `Elr`, the candidate does not become leader, all replicas do not recover, or the independent ledger verifier reports missing or mismatched records. Failed and incomplete run evidence is retained.
+
+## 5. Failure sequences assessed
+
+The first recovery attempt ran in [CI run 48965581657](https://github.com/KrishCodesw/recoveryguard-lab/actions/runs/48965581657). It failed in repetition 1 because broker 101 left the ISR but did not enter ELR. The preflight had passed, but the runner's fault order did not cross the min-ISR threshold. The corrected sequence is now implemented as described in Section 4. A new three-repetition run must validate it.
+
+### Candidate A — stage ISR reduction, then isolate an ELR candidate
+
+**Status: IMPLEMENTED; three-run runtime acceptance pending.**
 
 Preconditions:
-
 - Use the dedicated-controller/six-broker profile.
 - Keep all three controllers healthy for the full sequence.
 - Create one partition with RF=3 and topic `min.insync.replicas=2`.
 - Confirm the three assigned replicas are in the ISR.
 - Record leader, replica IDs, ISR, ELR, last-known ELR, and the high watermark.
 - Use a unique topic and independent ground-truth run ID.
+- Complete the bounded `acks=all` workload before fault injection. Do not produce during the isolation sequence.
 
-Proposed sequence:
+Sequence:
+1. Select two followers. Record one as the precondition follower and the other as the ELR candidate.
+2. Isolate the precondition follower at the network layer. Keep its container and broker log volume running. Wait for ISR=2. Confirm the candidate remains in ISR and ELR is empty.
+3. Isolate the intended ELR candidate. Wait for ISR=1. Confirm the candidate is absent from ISR and present in ELR.
+4. Isolate the final ISR member. Wait for ISR=0. Confirm the three-controller KRaft quorum remains healthy.
+5. Reconnect only the ELR candidate. Observe and record whether Kafka elects it as leader from ELR.
+6. Reconnect the remaining brokers. Wait for ISR=3.
+7. Verify the complete confirmed-write ledger independently. Record any unknown producer outcomes as unknown.
 
-1. Produce a bounded set of records with `acks=all` and idempotence enabled.
-2. Stop producing. Wait until the partition's high watermark and the follower's log end offset show that the selected follower is caught up.
-3. Isolate that follower without stopping its container. Use a controlled network fault that prevents broker communication while leaving the container and its named broker volume mounted. Observe it leave the ISR. Query and retain the partition's ELR and last-known ELR fields. Confirm the candidate's named-volume mount and local log files remain present.
-4. Do not change topic or cluster `min.insync.replicas`. Kafka documents that changing min ISR clears ELR state.
-5. Stop the current leader and the remaining ISR replica. Keep all three dedicated controllers and the other broker-only nodes running.
-6. Restore network access to the candidate broker. Do not stop or recreate its container. Observe whether Kafka elects it through the ELR path.
-7. Record the leader, ISR, ELR, last-known ELR, and feature level after each transition.
-8. Verify the complete confirmed-write ledger independently. Record any unknown producer outcomes as unknown.
-
-This is a hypothesis to test, not a claimed deterministic sequence. A valid ELR result requires evidence that the candidate appeared in the ELR field before the election and that the recovered candidate became leader while no ISR member was available. A leader change without that evidence is not an ELR proof.
-
+A valid ELR result requires evidence that the candidate appeared in ELR before election and became leader while ISR was empty. A leader change without this evidence is not an ELR proof. The first failed attempt did not satisfy step 3 because it isolated the candidate before the ISR fell below min ISR.
+ 
 ### Candidate B — continue writes while one follower is unavailable
 
 **Status: NOT YET VALIDATED.** The P9 branch adds per-broker tmpfs-backed named volumes; confirm stop/start persistence in CI before using this candidate. Network isolation without stopping the container remains an alternative, but it is a different fault model.
