@@ -135,7 +135,7 @@ trap cleanup EXIT
 
 java -jar "$JAR" create --output-dir "$OUTPUT_DIR" --run-id "$RUN_ID" --topic "$TOPIC" \
   --bootstrap-servers "$EXTERNAL" \
-  --description "RG-05 ELR-aware recovery: catch up follower, isolate it, then isolate ISR and observe ELR election." \
+  --description "RG-05 ELR-aware recovery: isolate a precondition follower, then an ELR candidate, isolate the final ISR member, and observe ELR election." \
   > "$OUTPUT_DIR/reports/$RUN_ID-create.json"
 mv "$OUTPUT_DIR/reports/$RUN_ID-create.json" "$RUN_DIR/run-create.json"
 jq -e --arg id "$RUN_ID" --arg topic "$TOPIC" '.runId==$id and .topic==$topic' "$RUN_DIR/manifest.json" >/dev/null
@@ -213,7 +213,7 @@ done
   echo "Precondition broker $precondition did not leave ISR at size two with ELR empty." >&2
   exit 1
 }
-printf '%s\n' "$line" > "$RUN_DIR/partition-state-precondition-isolated.txt"
+printf '%s\n' "$line" > "$RUN_DIR/partition-line-precondition-isolated.txt"
 
 # Now reduce ISR below min.insync.replicas. Kafka should add this removed follower to ELR.
 CURRENT_PHASE="elr-candidate-isolation"
@@ -236,7 +236,7 @@ done
   echo "Candidate $candidate did not enter Elr when ISR fell below min.insync.replicas; refusing to claim ELR eligibility." >&2
   exit 1
 }
-printf '%s\n' "$line" > "$RUN_DIR/partition-state-candidate-elr.txt"
+printf '%s\n' "$line" > "$RUN_DIR/partition-line-candidate-elr.txt"
 jq -n --argjson precondition "$precondition" --argjson candidate "$candidate" \
   --argjson isr "$(jq -Rn --arg v "$current_isr" '$v|split(",")|map(select(length>0)|tonumber)')" \
   --argjson elr "$(jq -Rn --arg v "$current_elr" '$v|split(",")|map(select(length>0)|tonumber)')" \
@@ -245,9 +245,9 @@ jq -n --argjson precondition "$precondition" --argjson candidate "$candidate" \
 
 remaining_isr=()
 IFS=',' read -r -a isr_members <<< "$current_isr"
-for broker in "\${isr_members[@]}"; do [[ -n "$broker" ]] && remaining_isr+=("$broker"); done
-[[ "\${#remaining_isr[@]}" -eq 1 ]] || { echo "Expected exactly one ISR broker after ELR candidate isolation." >&2; exit 1; }
-for broker in "\${remaining_isr[@]}"; do
+for broker in "${isr_members[@]}"; do [[ -n "$broker" ]] && remaining_isr+=("$broker"); done
+[[ "${#remaining_isr[@]}" -eq 1 ]] || { echo "Expected exactly one ISR broker after ELR candidate isolation." >&2; exit 1; }
+for broker in "${remaining_isr[@]}"; do
   CURRENT_PHASE="isr-broker-$broker"
   disconnect_broker "$broker" "$CURRENT_PHASE"
   snapshot "isr-broker-$broker-isolated" >/dev/null
