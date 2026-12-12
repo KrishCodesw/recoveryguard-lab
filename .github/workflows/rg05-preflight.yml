@@ -1,0 +1,114 @@
+name: RG-05 ELR live preflight
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "docker-compose.rg02.yml"
+      - "ground-truth/**"
+      - ".github/workflows/rg05-preflight.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rg05-preflight-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  elr-preflight:
+    name: Kafka 4.4.0 ELR feature and partition-state preflight
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      RG05_COMPOSE_PROJECT: rg05-preflight
+      RG05_OUTPUT: runs/rg05-preflight
+    steps:
+      - name: Check out source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Set up Java 17
+        uses: actions/setup-java@c5195efecf7bdfc987ee8bae7a71cb8b11521c00 # v4.7.1
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: maven
+          cache-dependency-path: ground-truth/pom.xml
+
+      - name: Validate isolated topology
+        run: docker compose -p "$RG05_COMPOSE_PROJECT" -f docker-compose.rg02.yml config --quiet
+
+      - name: Prepare retained output
+        run: |
+          mkdir -p "$RG05_OUTPUT" runs
+          chmod 0777 "$RG05_OUTPUT" runs
+
+      - name: Start dedicated controllers and broker-only nodes
+        run: docker compose -p "$RG05_COMPOSE_PROJECT" -f docker-compose.rg02.yml up -d --wait --wait-timeout 300
+
+      - name: Build independent ground-truth recorder
+        run: mvn --batch-mode --no-transfer-progress -f ground-truth/pom.xml clean verify
+
+      - name: Capture Kafka version and finalized ELR feature
+        shell: bash
+        run: |
+          set -euo pipefail
+          dc() { docker compose -p "$RG05_COMPOSE_PROJECT" -f docker-compose.rg02.yml "$@"; }
+          dc ps > "$RG05_OUTPUT/topology.txt"
+          dc exec -T rg02-broker-101 /opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server rg02-broker-101:19092 > "$RG05_OUTPUT/broker-api-versions.txt"
+          dc exec -T rg02-broker-101 /opt/kafka/bin/kafka-features.sh --bootstrap-server rg02-broker-101:19092 describe | tee "$RG05_OUTPUT/features.txt"
+          grep -F "eligible.leader.replicas.version" "$RG05_OUTPUT/features.txt"
+          grep -E "FinalizedVersionLevel:[[:space:]]*1([^0-9]|$)" "$RG05_OUTPUT/features.txt"
+
+      - name: Capture partition ELR fields and independently verify baseline records
+        shell: bash
+        run: |
+          set -euo pipefail
+          dc() { docker compose -p "$RG05_COMPOSE_PROJECT" -f docker-compose.rg02.yml "$@"; }
+          run_id="ci-rg05-preflight-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          topic="rg05-preflight-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          run_dir="$RG05_OUTPUT/$run_id"
+          report="$RG05_OUTPUT/$run_id-verification.json"
+          mkdir -p "$RG05_OUTPUT"
+          dc exec -T rg02-controller-1 /opt/kafka/bin/kafka-topics.sh \
+            --bootstrap-server rg02-broker-101:19092 --create --topic "$topic" \
+            --partitions 1 --replication-factor 3 \
+            --config min.insync.replicas=2 --config cleanup.policy=delete \
+            --config retention.ms=3600000 | tee "$RG05_OUTPUT/topic-create.txt"
+          dc exec -T rg02-controller-1 /opt/kafka/bin/kafka-topics.sh \
+            --bootstrap-server rg02-broker-101:19092 --describe --topic "$topic" \
+            | tee "$RG05_OUTPUT/partition-state-before.txt"
+          grep -E "Elr:" "$RG05_OUTPUT/partition-state-before.txt"
+          grep -E "LastKnownElr:" "$RG05_OUTPUT/partition-state-before.txt"
+          java -jar ground-truth/target/ground-truth-0.1.0-SNAPSHOT.jar create \
+            --output-dir "$RG05_OUTPUT" --run-id "$run_id" --topic "$topic" \
+            --bootstrap-servers localhost:29101,localhost:29102,localhost:29103 \
+            --description "RG-05 live ELR feature and baseline partition-state preflight."
+          java -jar ground-truth/target/ground-truth-0.1.0-SNAPSHOT.jar produce \
+            --output-dir "$RG05_OUTPUT" --run-id "$run_id" --count 100 \
+            --payload-bytes 128 --interval-ms 1 --producer-deadline-seconds 120 \
+            > "$RG05_OUTPUT/$run_id-producer.log" 2>&1
+          dc exec -T rg02-controller-1 /opt/kafka/bin/kafka-topics.sh \
+            --bootstrap-server rg02-broker-101:19092 --describe --topic "$topic" \
+            | tee "$RG05_OUTPUT/partition-state-after.txt"
+          java -jar ground-truth/target/ground-truth-0.1.0-SNAPSHOT.jar verify \
+            --output-dir "$RG05_OUTPUT" --run-id "$run_id" \
+            --report "$report" --timeout-ms 120000
+          jq -e '.status=="PASS" and .scanComplete==true and .confirmedWrites==100 and .preservedWrites==100 and .missingConfirmedWrites==0' "$report"
+
+      - name: Preserve preflight evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: rg05-preflight-evidence
+          path: runs/rg05-preflight
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Show topology logs on failure
+        if: failure()
+        run: docker compose -p "$RG05_COMPOSE_PROJECT" -f docker-compose.rg02.yml logs --no-color
+
+      - name: Clean up isolated RG-05 project
+        if: always()
+        run: docker compose -p "$RG05_COMPOSE_PROJECT" -f docker-compose.rg02.yml down --volumes --remove-orphans

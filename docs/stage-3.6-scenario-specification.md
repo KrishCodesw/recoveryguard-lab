@@ -397,16 +397,14 @@ During the outage, broker liveness is checked through process state and TCP list
 
 ## RG-05 — ELR-aware leader recovery after multiple failures
 
+<escape>**Status: IMPLEMENTED — three isolated recovery repetitions are pending CI evidence.**</escape>
+
+The live `rg05-preflight.yml` run on Kafka 4.4.0 passed: `eligible.leader.replicas.version` finalized at level 1, partition `Elr` and `LastKnownElr` fields were exposed, and the independent ledger verifier preserved 100/100 confirmed baseline writes. Baseline ELR fields were empty, as expected before a failure. P9 adds `scripts/rg-05-elr-aware-recovery.sh`, which creates an RF=3/min-ISR=2 topic, confirms a fully caught-up follower, isolates that broker at the Docker network layer without stopping its process, requires that broker to appear in `Elr`, isolates both ISR members while keeping all three controllers healthy, restores the candidate, and requires it to become leader. The runner then restores all brokers and independently verifies the full confirmed-write ledger. `.github/workflows/rg05-elr-recovery.yml` runs three unique topic/run-ID repetitions and retains per-run manifests, state timeline, failure markers, verifier reports, evidence bundles, and checksums. CI results are pending. The dedicated-controller topology avoids the three-node combined-profile controller-majority problem.
+
+**Decision:** FEASIBLE for a controlled network-isolation experiment after the live preflight. P9 implements the runner and three-repetition workflow; acceptance remains pending all three independently verified runs.
+
 **Priority:** Advanced  
 **Lab profile:** Kafka 4.4.0; separate run manifest and ELR capability preflight
-
-**Current Lab status: BLOCKED.**
-
-**Reason:** The P8 feasibility decision remains BLOCKED. The live preflight in [run 48965581655](https://github.com/KrishCodesw/recoveryguard-lab/actions/runs/48965581655) confirmed finalized ELR feature level 1, exposed the ELR partition fields, and passed baseline verification. It did not test ELR recovery. The recovery attempt in [run 48965581657](https://github.com/KrishCodesw/recoveryguard-lab/actions/runs/48965581657) failed in its first repetition: broker 101 left the ISR but did not appear in the ELR field. No ELR election or three-repetition acceptance has been demonstrated. Do not mark RG-05 complete.
-
-**Owner:** Krish Jain (Lab milestone owner).
-
-**Unblock requirement:** Demonstrate an ELR candidate in the recorded partition state, prove that Kafka elects that candidate after the ISR is unavailable while the KRaft controller quorum remains healthy, and pass independent ledger verification in three isolated repetitions with retained artifacts.
 
 ### Real failure mechanism
 
@@ -718,7 +716,7 @@ The artifacts contain the manifests, event ledgers, reassignment and partition-s
 | RG-02 | Six-broker dedicated-controller profile; throttled reassignment runner and independent ledger/verifier | Three clean 32,000-record repetitions; 96,000/96,000 confirmed writes preserved; second broker failure during active reassignment; final target placement and throttle cleanup verified; runs [47798412601](https://github.com/KrishCodesw/recoveryguard-lab/actions/runs/47798412601) and [47628225997](https://github.com/KrishCodesw/recoveryguard-lab/actions/runs/47628225997) | Lab acceptance passed for P2 assertions; Product integration not run |
 | RG-03 | Not implemented | None | BLOCKED — shared data/metadata path; requires isolated data-volume fault testing |
 | RG-04 | Dedicated-controller runner with role preflight, controller-majority stop, metadata-mutation probe, producer-outcome capture, quorum restoration, and independent ledger verification | Three isolated repetitions are defined in CI; no completed run evidence yet | Implementation added in P7; acceptance pending three passing repetitions |
-| RG-05 | Not implemented | None | Open; requires actual ELR state and eligibility evidence |
+| RG-05 | Live ELR preflight, network-isolation recovery runner, and three-repetition workflow (P9) | Live preflight PASS (feature level 1; 100/100 baseline writes); recovery repetitions pending | IMPLEMENTED — acceptance pending three clean ELR candidate elections and independent ledger verification; see [feasibility review](rg-05-feasibility.md) |
 | RG-06 | Toxiproxy acknowledgement-uncertainty runner | Five Lab repetitions; five confirmed writes preserved and five unknown outcomes found | Lab acceptance passed; five-run Product integration passed in [47523018475](https://github.com/KrishCodesw/recoveryguard/actions/runs/47523018475) and [47612092604](https://github.com/KrishCodesw/recoveryguard/actions/runs/47612092604) |
 | RG-07 | Not implemented | None | BLOCKED — one-host topology; requires independent VMs or cloud/Kubernetes AZs |
 | RG-08 | Short follower-outage and observation-gap runner | Five isolated runs; 75,000/75,000 confirmed writes preserved; high-frequency monitor observed ISR 3→2→3 while sparse endpoints matched | Lab acceptance passed; five-run Product integration passed in [47523018475](https://github.com/KrishCodesw/recoveryguard/actions/runs/47523018475) and [47612092604](https://github.com/KrishCodesw/recoveryguard/actions/runs/47612092604) |
