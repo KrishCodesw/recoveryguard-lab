@@ -65,6 +65,7 @@ snapshot() {
 }
 isr_has() { local value=",$1,"; [[ "$value" == *",$2,"* ]]; }
 elr_has() { local value=",$1,"; [[ "$value" == *",$2,"* ]]; }
+csv_count() { [[ -z "$1" ]] && { printf '0'; return; }; awk -F, '{print NF}' <<< "$1"; }
 
 container_network() {
   local service="$1" cid
@@ -120,7 +121,7 @@ reconnect_all() {
   local broker
   for broker in "${DISCONNECTED[@]}"; do
     [[ -n "$broker" ]] || continue
-    if [[ "$broker" == "${candidate:-}" ]]; then CURRENT_PHASE="follower-isolation"; else CURRENT_PHASE="isr-broker-$broker"; fi
+    if [[ "$broker" == "${candidate:-}" ]]; then CURRENT_PHASE="elr-candidate-isolation"; elif [[ "$broker" == "${precondition:-}" ]]; then CURRENT_PHASE="precondition-isolation"; else CURRENT_PHASE="isr-broker-$broker"; fi
     reconnect_broker "$broker" || true
   done
 }
@@ -173,22 +174,49 @@ last_elr="$(printf '%s\n' "$line" | field LastKnownElr:)"
 [[ -n "$leader" && -n "$replicas" && -n "$isr" ]] || { echo "Could not parse initial partition metadata." >&2; exit 1; }
 [[ "$(tr ',' '\n' <<< "$replicas" | wc -l)" -eq 3 ]] || exit 1
 [[ "$(tr ',' '\n' <<< "$isr" | wc -l)" -eq 3 ]] || { echo "Partition did not start with all RF=3 replicas in ISR." >&2; exit 1; }
+precondition=""
 candidate=""
-for broker in ${replicas//,/ }; do
-  if [[ "$broker" != "$leader" ]]; then candidate="$broker"; break; fi
+for broker in $(tr ',' ' ' <<< "$replicas"); do
+  [[ "$broker" == "$leader" ]] && continue
+  if [[ -z "$precondition" ]]; then precondition="$broker"; else candidate="$broker"; fi
 done
-[[ -n "$candidate" ]] || exit 1
+[[ -n "$precondition" && -n "$candidate" ]] || { echo "Expected two followers in the RF=3 replica set." >&2; exit 1; }
 jq -n --arg topic "$TOPIC" --argjson leader "$leader" --argjson candidate "$candidate" \
+  --argjson precondition "$precondition" \
   --argjson replicas "$(jq -Rn --arg v "$replicas" '$v|split(",")|map(tonumber)')" \
   --argjson isr "$(jq -Rn --arg v "$isr" '$v|split(",")|map(tonumber)')" \
   --arg elr "$elr" --arg lastKnownElr "$last_elr" \
-  '{topic:$topic,partition:0,leaderBefore:$leader,replicas:$replicas,isrBefore:$isr,elrBefore:$elr,lastKnownElrBefore:$lastKnownElr,candidateBrokerId:$candidate}' \
+  '{topic:$topic,partition:0,leaderBefore:$leader,replicas:$replicas,isrBefore:$isr,elrBefore:$elr,lastKnownElrBefore:$lastKnownElr,preconditionBrokerId:$precondition,candidateBrokerId:$candidate}' \
   > "$RUN_DIR/candidate-selection.json"
 
-echo "Candidate broker $candidate was fully in ISR after the complete acknowledged workload."
+echo "Precondition broker $precondition and ELR candidate $candidate were fully in ISR after the acknowledged workload."
 snapshot "before-fault" >/dev/null
 
-CURRENT_PHASE="follower-isolation"
+# First reduce ISR from three to min.insync.replicas (two). ELR must remain empty.
+CURRENT_PHASE="precondition-isolation"
+disconnect_broker "$precondition" "$CURRENT_PHASE"
+precondition_removed=0
+deadline=$((SECONDS+TIMEOUT))
+while (( SECONDS < deadline )); do
+  line="$(describe_topic | partition_line)"
+  current_isr="$(printf '%s\n' "$line" | field Isr:)"
+  current_elr="$(printf '%s\n' "$line" | field Elr:)"
+  snapshot "precondition-isolated" >/dev/null
+  if ! isr_has "$current_isr" "$precondition" && isr_has "$current_isr" "$candidate" \
+    && [[ "$(csv_count "$current_isr")" -eq 2 && -z "$current_elr" ]]; then
+    precondition_removed=1
+    break
+  fi
+  sleep 2
+done
+[[ "$precondition_removed" -eq 1 ]] || {
+  echo "Precondition broker $precondition did not leave ISR at size two with ELR empty." >&2
+  exit 1
+}
+printf '%s\n' "$line" > "$RUN_DIR/partition-state-precondition-isolated.txt"
+
+# Now reduce ISR below min.insync.replicas. Kafka should add this removed follower to ELR.
+CURRENT_PHASE="elr-candidate-isolation"
 disconnect_broker "$candidate" "$CURRENT_PHASE"
 candidate_removed=0
 deadline=$((SECONDS+TIMEOUT))
@@ -197,27 +225,29 @@ while (( SECONDS < deadline )); do
   current_isr="$(printf '%s\n' "$line" | field Isr:)"
   current_elr="$(printf '%s\n' "$line" | field Elr:)"
   snapshot "candidate-isolated" >/dev/null
-  if ! isr_has "$current_isr" "$candidate" && elr_has "$current_elr" "$candidate"; then
+  if ! isr_has "$current_isr" "$candidate" && elr_has "$current_elr" "$candidate" \
+    && [[ "$(csv_count "$current_isr")" -eq 1 ]]; then
     candidate_removed=1
     break
   fi
   sleep 2
 done
 [[ "$candidate_removed" -eq 1 ]] || {
-  echo "Candidate $candidate did not appear in Elr after leaving ISR; refusing to claim ELR eligibility." >&2
+  echo "Candidate $candidate did not enter Elr when ISR fell below min.insync.replicas; refusing to claim ELR eligibility." >&2
   exit 1
 }
 printf '%s\n' "$line" > "$RUN_DIR/partition-state-candidate-elr.txt"
-jq -n --argjson candidate "$candidate" --argjson isr "$(jq -Rn --arg v "$current_isr" '$v|split(",")|map(select(length>0)|tonumber)')" \
+jq -n --argjson precondition "$precondition" --argjson candidate "$candidate" \
+  --argjson isr "$(jq -Rn --arg v "$current_isr" '$v|split(",")|map(select(length>0)|tonumber)')" \
   --argjson elr "$(jq -Rn --arg v "$current_elr" '$v|split(",")|map(select(length>0)|tonumber)')" \
-  '{candidateBrokerId:$candidate,isr:$isr,elr:$elr,candidateObservedInElr:($elr|index($candidate)!=null)}' \
+  '{preconditionBrokerId:$precondition,candidateBrokerId:$candidate,isr:$isr,elr:$elr,candidateObservedInElr:($elr|index($candidate)!=null)}' \
   > "$RUN_DIR/candidate-eligibility.json"
 
 remaining_isr=()
 IFS=',' read -r -a isr_members <<< "$current_isr"
-for broker in "${isr_members[@]}"; do [[ -n "$broker" ]] && remaining_isr+=("$broker"); done
-[[ "${#remaining_isr[@]}" -eq 2 ]] || { echo "Expected exactly two ISR brokers after candidate isolation." >&2; exit 1; }
-for broker in "${remaining_isr[@]}"; do
+for broker in "\${isr_members[@]}"; do [[ -n "$broker" ]] && remaining_isr+=("$broker"); done
+[[ "\${#remaining_isr[@]}" -eq 1 ]] || { echo "Expected exactly one ISR broker after ELR candidate isolation." >&2; exit 1; }
+for broker in "\${remaining_isr[@]}"; do
   CURRENT_PHASE="isr-broker-$broker"
   disconnect_broker "$broker" "$CURRENT_PHASE"
   snapshot "isr-broker-$broker-isolated" >/dev/null
@@ -236,7 +266,7 @@ printf '%s\n' "$line" > "$RUN_DIR/partition-state-all-isr-isolated.txt"
 snapshot "all-isr-isolated" >/dev/null
 quorum > "$RUN_DIR/controller-quorum-during-election.txt"
 
-CURRENT_PHASE="follower-isolation"
+CURRENT_PHASE="elr-candidate-isolation"
 reconnect_broker "$candidate"
 elected=0
 deadline=$((SECONDS+TIMEOUT))
@@ -262,6 +292,8 @@ for broker in "${remaining_isr[@]}"; do
   CURRENT_PHASE="isr-broker-$broker"
   reconnect_broker "$broker"
 done
+CURRENT_PHASE="precondition-isolation"
+reconnect_broker "$precondition"
 for broker in "${BROKERS[@]}"; do
   service="$(service_for "$broker")"
   dc exec -T "$service" /opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server "$service:19092" >/dev/null
