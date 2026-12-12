@@ -1,8 +1,8 @@
 # RG-05 ELR feasibility spike
 
-**Decision: BLOCKED — live ELR proof and a valid fault run are still required.**  
-**Review time-box:** 60 minutes of repository and Kafka 4.4.0 API review. No Kafka container was started and no fault sequence was executed in this GitHub-only documentation pass.  
-**Scope:** Feasibility review plus an isolated broker-storage correction in `docker-compose.rg02.yml`. No RG-05 runner, fault sequence, Product, or verdict changes.
+**Decision: FEASIBLE for controlled network-isolation testing; three-run recovery acceptance is pending.**  
+**Review time-box:** 60 minutes of repository and Kafka 4.4.0 API review. Live Kafka preflight was executed in GitHub Actions; the fault sequence is now implemented and awaiting its first CI run.  
+**Scope:** Live Kafka preflight, per-broker storage correction, ELR-aware network-fault runner, and three-repetition workflow. No Product or verdict changes.
 
 ## 1. Decision summary
 
@@ -42,7 +42,7 @@ The absence of an explicit ELR override is not proof of the finalized feature le
 
 ## 3. Runtime preflight commands
 
-The P9 branch adds [`.github/workflows/rg05-preflight.yml`](../.github/workflows/rg05-preflight.yml). It starts the isolated dedicated-controller/six-broker profile, records broker API and finalized-feature output, creates a unique RF=3 topic, captures partition ELR fields, writes 100 baseline records, and verifies them independently against the external ledger. Its evidence is uploaded even on failure. This is a baseline/preflight only; it does not inject faults or prove ELR candidate election. The workflow must pass and its artifact must be reviewed before proceeding.
+The P9 branch adds [`.github/workflows/rg05-preflight.yml`](../.github/workflows/rg05-preflight.yml). Its live run [48964571348](https://github.com/KrishCodesw/recoveryguard-lab/actions/runs/48964571348) passed: finalized ELR feature level 1; partition `Elr` and `LastKnownElr` fields present; 100 confirmed writes, 100 preserved, zero missing, zero mismatches. The baseline `Elr` and `LastKnownElr` values were empty. Retained evidence is uploaded as `rg05-preflight-evidence` (artifact ID 16613051685). This is a baseline/preflight only, not an ELR election proof.
 
 These commands are the required first runtime check. Run from the Lab repository root. They are recorded here as commands to execute, **not as completed commands**. This preflight alone does not test broker restart or storage durability.
 
@@ -101,7 +101,7 @@ The output must include the partition's `Elr` and `LastKnownElr` fields. Empty v
 
 No sample output is presented as a Lab result. The only observed outputs in this spike are the configuration values in Section 2 and the API definitions in Section 6.
 
-## 4. Failure sequences assessed
+## 4. Implemented ELR-aware recovery runner\n\n[`scripts/rg-05-elr-aware-recovery.sh`](../scripts/rg-05-elr-aware-recovery.sh) implements a controlled network-isolation sequence. It creates a unique RF=3 topic with `min.insync.replicas=2`, writes a bounded `acks=all` workload, confirms all three replicas are in ISR, and selects a non-leader follower only after the producer completes. It disconnects that follower from the Compose data network without stopping its container, waits until it leaves ISR and is explicitly present in `Elr`, then disconnects both remaining ISR brokers. The three dedicated controllers remain running. It reconnects the candidate and requires its broker ID to become the partition leader before restoring the other replicas. The script records before/during/after partition state and controller quorum, failure start/end markers, network endpoint identity, run manifest, independent verifier report, evidence bundle, and SHA-256 checksums. Cleanup reconnects any isolated broker even after an error.\n\n[`.github/workflows/rg05-elr-recovery.yml`](../.github/workflows/rg05-elr-recovery.yml) runs three unique topics and run IDs sequentially on one isolated topology. A repetition fails closed if the candidate never appears in `Elr`, if the candidate does not become leader, if all replicas do not recover, or if the independent ledger verifier reports missing or mismatched records. The first three-run CI result is pending; no recovery outcome is claimed yet.\n\n## 5. Failure sequences assessed
 
 No failure sequence was executed in this spike. The following are candidate sequences for a later controlled run.
 
@@ -159,28 +159,28 @@ Before fault injection, record the candidate broker's container ID, mount inform
 - **Generic unclean leader election:** it is not ELR evidence and must not be used as a substitute.
 - **Changing min ISR during the run:** Kafka documents that a topic min ISR change clears ELR state. Such a change invalidates the observation.
 
-## 5. Reproducibility assessment
+## 6. Reproducibility assessment
 
 | Question | Current answer |
 |---|---|
 | Can Kafka 4.4.0 support ELR? | Yes, by published Kafka 4.4.0 documentation and API. |
-| Can the feature level be inspected? | Yes, with `kafka-features.sh describe`. Live result not collected. |
-| Can partition ELR and last-known ELR be observed? | Yes, with the Kafka 4.4.0 Admin API; live Lab result not collected. |
-| Does the current Lab have a suitable topology? | The six-broker, dedicated-controller profile is suitable in principle; P9 adds per-broker named volumes, pending CI persistence verification. |
-| Do broker logs survive container stop/start in the P9 branch? | Configured as distinct tmpfs-backed named volumes with Kafka UID/GID ownership; CI validation pending after correcting the initial permission error. |
-| Has an ELR-eligible sequence been reproduced? | No. |
+| Can the feature level be inspected? | Yes. Live CI observed finalized level 1 in run 48964571348. |
+| Can partition ELR and last-known ELR be observed? | Yes. Both fields were present in the live baseline topic description; both values were empty before faults. |
+| Does the current Lab have a suitable topology? | Yes for network-only broker isolation: six broker-only nodes and three dedicated controllers. |
+| Do broker logs survive container stop/start in the P9 branch? | Configured as distinct tmpfs-backed named volumes with Kafka UID/GID ownership; RG-02 restart/readback CI remains a separate validation. RG-05 runner does not restart broker containers. |
+| Has an ELR-eligible sequence been reproduced? | Pending the new three-run workflow; no pass claimed yet. |
 | Is deterministic recovery established? | No. |
-| Decision | **BLOCKED** pending live preflight and repeated fault runs. |
+| Decision | **FEASIBLE** for the implemented network-isolation experiment; acceptance pending three clean runs. |
 
-The P9 branch adds per-broker named tmpfs-backed storage with Kafka UID/GID ownership. Validate it with RG-02 CI and a direct mount/log-segment check. Then capture live ELR feature and partition state, complete one dry run, and only then attempt at least three isolated repetitions. It must complete one dry run. It must then complete at least three isolated repetitions with unique topics and run IDs. Preserve the feature output, partition-state snapshots, broker/controller topology, failure timeline, producer ledger, and independent readback report for every run. Failed and inconclusive runs must also be retained.
+The live feature and partition-state preflight is complete. The runner avoids broker process/container restarts and instead isolates broker network endpoints, preserving the running broker process and its mounted log volume. The workflow now attempts three isolated repetitions with unique topics and run IDs. Preserve feature output, partition-state snapshots, broker/controller topology, failure timeline, producer ledger, independent readback report, and checksums for every run. Failed and inconclusive runs must also be retained.
 
-## 6. Kafka 4.4.0 references
+## 7. Kafka 4.4.0 references
 
 1. [Kafka 4.4 — Eligible Leader Replicas](https://kafka.apache.org/44/operations/eligible-leader-replicas/) — ELR behavior, default on new clusters from 4.1, feature upgrade notes, and observation through topic description.
 2. [Kafka 4.4 — TopicPartitionInfo Javadoc](https://kafka.apache.org/44/javadoc/org/apache/kafka/common/TopicPartitionInfo.html) — `elr()` and `lastKnownElr()` methods.
 3. [Kafka 4.4 — Admin Javadoc](https://kafka.apache.org/44/javadoc/org/apache/kafka/clients/admin/Admin.html) — Admin topic description API.
 4. [KIP-966 — Eligible Leader Replicas](https://cwiki.apache.org/confluence/display/KAFKA/KIP-966%3A+Eligible+Leader+Replicas) — metadata fields and ELR design.
 
-## 7. Scope boundary
+## 8. Scope boundary
 
-The P9 branch changes only broker log storage in the existing dedicated-controller profile; it adds no RG-05 runner yet. It does not change Product code, Product evidence schemas, verdict rules, or scenario acceptance status. RG-05 remains blocked until the storage check passes and live ELR feature, partition-state, candidate-eligibility, and recovery evidence is collected.
+P9 changes the dedicated-controller profile's broker log storage and adds a network-isolation RG-05 runner plus a three-repetition workflow. It does not change Product code, Product evidence schemas, or verdict rules. RG-05 acceptance remains pending the three retained candidate-election and independent-verification results.
