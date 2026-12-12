@@ -36,7 +36,7 @@ Files inspected: `docker-compose.yml`, `docker-compose.rg02.yml`, `AGENTS.md`, `
 
 The three combined-node profile is not suitable for the full multi-failure test. Stopping two of its three nodes also removes the controller majority. Use the existing dedicated-controller/six-broker profile for any RG-05 recovery attempt. Keep all three controllers running.
 
-The original broker `tmpfs` configuration did not survive container stop/start. The P9 branch replaces it with six distinct Compose-project-scoped local named volumes, one per broker, mounted at `/tmp/kraft-broker-logs`. The controller volumes remain separate. This is intended to preserve each broker's replica logs across container stop/start; the RG-02 workflow will provide an independent restart-and-readback check. Do not treat the storage correction as proven until that workflow passes. The volumes are removed only by explicit project cleanup with `down --volumes`.
+The original broker `tmpfs` configuration did not survive container stop/start. The P9 branch replaces it with six distinct Compose-project-scoped named volumes, one per broker, mounted at `/tmp/kraft-broker-logs` and backed by tmpfs with UID/GID 1000. Unlike container `tmpfs`, the named volume remains mounted across a container stop/start. It is intentionally not host-reboot-durable and is deleted only by project-scoped `down --volumes`. The controller volumes remain separate. The first CI attempt exposed a volume ownership issue (`Permission denied`); the volume options now set UID/GID 1000. The rerun must prove the corrected mount works and preserve records across restart. Do not treat the storage correction as proven until that workflow passes. The volumes are removed only by explicit project cleanup with `down --volumes`.
 
 The absence of an explicit ELR override is not proof of the finalized feature level. Kafka documents the default for newly formatted clusters, but the live cluster must still be queried.
 
@@ -107,7 +107,7 @@ No failure sequence was executed in this spike. The following are candidate sequ
 
 ### Candidate A — retain a caught-up out-of-ISR replica, then fail the ISR
 
-**Status: NOT YET VALIDATED.** The P9 branch now mounts a distinct named volume for each broker. First pass the broker stop/start persistence check in RG-02 CI and inspect the candidate's mount and log segments before/after restart. Until then, do not interpret a stop/start sequence as ELR recovery.
+**Status: NOT YET VALIDATED.** The P9 branch now mounts a distinct UID/GID-1000 tmpfs-backed named volume for each broker. First pass the broker stop/start persistence check in RG-02 CI and inspect the candidate's mount and log segments before/after restart. Until then, do not interpret a stop/start sequence as ELR recovery.
 
 Preconditions:
 
@@ -133,7 +133,7 @@ This is a hypothesis to test, not a claimed deterministic sequence. A valid ELR 
 
 ### Candidate B — continue writes while one follower is unavailable
 
-**Status: NOT YET VALIDATED.** The P9 branch adds per-broker named volumes; confirm stop/start persistence in CI before using this candidate. Network isolation without stopping the container remains an alternative, but it is a different fault model.
+**Status: NOT YET VALIDATED.** The P9 branch adds per-broker tmpfs-backed named volumes; confirm stop/start persistence in CI before using this candidate. Network isolation without stopping the container remains an alternative, but it is a different fault model.
 
 1. Start with RF=3 and min ISR=2.
 2. Isolate one follower at the network layer. Keep its container running and confirm its log files remain present.
@@ -167,12 +167,12 @@ Before fault injection, record the candidate broker's container ID, mount inform
 | Can the feature level be inspected? | Yes, with `kafka-features.sh describe`. Live result not collected. |
 | Can partition ELR and last-known ELR be observed? | Yes, with the Kafka 4.4.0 Admin API; live Lab result not collected. |
 | Does the current Lab have a suitable topology? | The six-broker, dedicated-controller profile is suitable in principle; P9 adds per-broker named volumes, pending CI persistence verification. |
-| Do broker logs survive container stop/start in the P9 branch? | Configured as distinct named volumes; not yet validated by the triggered RG-02 CI run. |
+| Do broker logs survive container stop/start in the P9 branch? | Configured as distinct tmpfs-backed named volumes with Kafka UID/GID ownership; CI validation pending after correcting the initial permission error. |
 | Has an ELR-eligible sequence been reproduced? | No. |
 | Is deterministic recovery established? | No. |
 | Decision | **BLOCKED** pending live preflight and repeated fault runs. |
 
-The P9 branch adds the separate per-broker storage. Validate it with RG-02 CI and a direct mount/log-segment check. Then capture live ELR feature and partition state, complete one dry run, and only then attempt at least three isolated repetitions. It must complete one dry run. It must then complete at least three isolated repetitions with unique topics and run IDs. Preserve the feature output, partition-state snapshots, broker/controller topology, failure timeline, producer ledger, and independent readback report for every run. Failed and inconclusive runs must also be retained.
+The P9 branch adds per-broker named tmpfs-backed storage with Kafka UID/GID ownership. Validate it with RG-02 CI and a direct mount/log-segment check. Then capture live ELR feature and partition state, complete one dry run, and only then attempt at least three isolated repetitions. It must complete one dry run. It must then complete at least three isolated repetitions with unique topics and run IDs. Preserve the feature output, partition-state snapshots, broker/controller topology, failure timeline, producer ledger, and independent readback report for every run. Failed and inconclusive runs must also be retained.
 
 ## 6. Kafka 4.4.0 references
 
