@@ -93,15 +93,15 @@ The output must include the partition's `Elr` and `LastKnownElr` fields. Empty v
 
 | Command | Output observed in this spike |
 |---|---|
-| Compose startup and `ps` | NOT RUN |
-| Broker API versions | NOT RUN |
-| `kafka-features.sh describe` | NOT RUN |
-| Topic creation | NOT RUN |
-| Topic partition ELR fields | NOT RUN |
+| Compose startup and `ps` | PASS in live preflight run 48964571348 |
+| Broker API versions | PASS in live preflight run 48964571348 |
+| `kafka-features.sh describe` | PASS; `eligible.leader.replicas.version` finalized at level 1 |
+| Topic creation | PASS; unique RF=3 topic created |
+| Topic partition ELR fields | PASS; both `Elr` and `LastKnownElr` present and empty at baseline |
 
 No sample output is presented as a Lab result. The only observed outputs in this spike are the configuration values in Section 2 and the API definitions in Section 6.
 
-## 4. Implemented ELR-aware recovery runner\n\n[`scripts/rg-05-elr-aware-recovery.sh`](../scripts/rg-05-elr-aware-recovery.sh) implements a controlled network-isolation sequence. It creates a unique RF=3 topic with `min.insync.replicas=2`, writes a bounded `acks=all` workload, confirms all three replicas are in ISR, and selects a non-leader follower only after the producer completes. It disconnects that follower from the Compose data network without stopping its container, waits until it leaves ISR and is explicitly present in `Elr`, then disconnects both remaining ISR brokers. The three dedicated controllers remain running. It reconnects the candidate and requires its broker ID to become the partition leader before restoring the other replicas. The script records before/during/after partition state and controller quorum, failure start/end markers, network endpoint identity, run manifest, independent verifier report, evidence bundle, and SHA-256 checksums. Cleanup reconnects any isolated broker even after an error.\n\n[`.github/workflows/rg05-elr-recovery.yml`](../.github/workflows/rg05-elr-recovery.yml) runs three unique topics and run IDs sequentially on one isolated topology. A repetition fails closed if the candidate never appears in `Elr`, if the candidate does not become leader, if all replicas do not recover, or if the independent ledger verifier reports missing or mismatched records. The first three-run CI result is pending; no recovery outcome is claimed yet.\n\n## 5. Failure sequences assessed
+## 4. Implemented ELR-aware recovery runner\n\n[`scripts/rg-05-elr-aware-recovery.sh`](../scripts/rg-05-elr-aware-recovery.sh) implements a controlled network-isolation sequence. It creates a unique RF=3 topic with `min.insync.replicas=2`, writes a bounded `acks=all` workload, confirms all three replicas are in ISR, and selects a non-leader follower only after the producer completes. It disconnects that follower from the Compose data network without stopping its container, waits until it leaves ISR and is explicitly present in `Elr`, then disconnects both remaining ISR brokers. The three dedicated controllers remain running. It reconnects the candidate and requires its broker ID to become the partition leader before restoring the other replicas. The script records before/during/after partition state and controller quorum, failure start/end markers, network endpoint identity, run manifest, independent verifier report, evidence bundle, and SHA-256 checksums. Cleanup reconnects any isolated broker even after an error.\n\n[`.github/workflows/rg05-elr-recovery.yml`](../.github/workflows/rg05-elr-recovery.yml) runs three unique topics and run IDs sequentially on one isolated topology. A repetition fails closed if the candidate never appears in `Elr`, if the candidate does not become leader, if all replicas do not recover, or if the independent ledger verifier reports missing or mismatched records. The three-run CI result is pending; no recovery outcome is claimed yet.\n\n## 5. Failure sequences assessed
 
 No failure sequence was executed in this spike. The following are candidate sequences for a later controlled run.
 
