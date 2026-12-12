@@ -16,6 +16,8 @@ REPORT="$OUTPUT_DIR/reports/$RUN_ID-verification.json"
 BUNDLE="$OUTPUT_DIR/reports/$RUN_ID-evidence.json"
 FAILURE_PREFIX="rg05-$RUN_ID"
 DISCONNECTED=()
+declare -A BROKER_CID=()
+declare -A BROKER_NETWORK=()
 FAILURE_IDS=()
 FAILURE_ENDED=()
 
@@ -62,6 +64,8 @@ disconnect_broker() {
   local broker="$1" phase="$2" service cid network failure_id
   service="$(service_for "$broker")"
   IFS='|' read -r cid network <<< "$(container_network "$service")"
+  BROKER_CID[$broker]="$cid"
+  BROKER_NETWORK[$broker]="$network"
   failure_id="$FAILURE_PREFIX-$phase"
   java -jar "$JAR" failure-start --output-dir "$OUTPUT_DIR" --run-id "$RUN_ID" \
     --failure-id "$failure_id" --target "$service" --action network-disconnect \
@@ -78,7 +82,9 @@ disconnect_broker() {
 reconnect_broker() {
   local broker="$1" i service cid network
   service="$(service_for "$broker")"
-  IFS='|' read -r cid network <<< "$(container_network "$service")"
+  cid="${BROKER_CID[$broker]:-}"
+  network="${BROKER_NETWORK[$broker]:-}"
+  if [[ -z "$cid" || -z "$network" ]]; then IFS='|' read -r cid network <<< "$(container_network "$service")"; fi
   docker network connect --alias "$service" "$network" "$cid"
   for i in "${!DISCONNECTED[@]}"; do
     if [[ "${DISCONNECTED[$i]}" == "$broker" ]]; then unset 'DISCONNECTED[i]'; fi
