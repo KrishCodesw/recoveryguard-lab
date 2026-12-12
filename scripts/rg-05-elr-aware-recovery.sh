@@ -13,6 +13,7 @@ INTERNAL="rg02-broker-101:19092,rg02-broker-102:19092,rg02-broker-103:19092,rg02
 EXTERNAL="localhost:29101,localhost:29102,localhost:29103,localhost:29104,localhost:29105,localhost:29106"
 RUN_DIR="$OUTPUT_DIR/$RUN_ID"
 REPORT="$OUTPUT_DIR/reports/$RUN_ID-verification.json"
+LEDGER="$RUN_DIR/events.jsonl"
 BUNDLE="$OUTPUT_DIR/reports/$RUN_ID-evidence.json"
 FAILURE_PREFIX="rg05-$RUN_ID"
 DISCONNECTED=()
@@ -144,7 +145,8 @@ admin kafka-topics.sh --create --topic "$TOPIC" --partitions 1 --replication-fac
 java -jar "$JAR" produce --output-dir "$OUTPUT_DIR" --run-id "$RUN_ID" \
   --count "$COUNT" --payload-bytes 256 --interval-ms 0 --producer-deadline-seconds 180 \
   > "$RUN_DIR/producer.log" 2>&1
-jq -e --argjson count "$COUNT" '.confirmed==$count and .otherOutcomes==0' "$RUN_DIR/producer.log" >/dev/null
+confirmed="$(jq -Rsc 'split("\n")[:-1] | map(select(length>0)|fromjson) | map(select(.eventType=="ACK_CONFIRMED")) | length' "$LEDGER")"
+[[ "$confirmed" -eq "$COUNT" ]] || { echo "Expected $COUNT confirmed writes, found $confirmed." >&2; exit 1; }
 
 initial="$(describe_topic)"
 printf '%s\n' "$initial" > "$RUN_DIR/partition-state-before.txt"
