@@ -42,6 +42,8 @@ The absence of an explicit ELR override is not proof of the finalized feature le
 
 ## 3. Runtime preflight commands
 
+The P9 branch adds [`.github/workflows/rg05-preflight.yml`](../.github/workflows/rg05-preflight.yml). It starts the isolated dedicated-controller/six-broker profile, records broker API and finalized-feature output, creates a unique RF=3 topic, captures partition ELR fields, writes 100 baseline records, and verifies them independently against the external ledger. Its evidence is uploaded even on failure. This is a baseline/preflight only; it does not inject faults or prove ELR candidate election. The workflow must pass and its artifact must be reviewed before proceeding.
+
 These commands are the required first runtime check. Run from the Lab repository root. They are recorded here as commands to execute, **not as completed commands**. This preflight alone does not test broker restart or storage durability.
 
 Start the dedicated-controller/six-broker profile:
