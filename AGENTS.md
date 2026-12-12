@@ -62,9 +62,6 @@ Run scenario workflows through GitHub Actions. Preserve all evidence, including 
 - `.github/workflows/rg00-experiment.yml`: RG-00 repetitions.
 - `.github/workflows/rg01-experiment.yml`: RG-01 repetitions.
 - `.github/workflows/rg02-reassignment.yml`: RG-02 reassignment test.
-- `.github/workflows/rg05-preflight.yml`: live Kafka 4.4.0 ELR feature and partition-state preflight.
-- `.github/workflows/rg05-elr-recovery.yml`: three isolated ELR-aware recovery repetitions.
-- `scripts/rg-05-elr-aware-recovery.sh`: ELR candidate capture, network fault injection, recovery, and independent ledger verification.
 - `.github/workflows/rg08-observation-gap.yml`: RG-08 repetitions.
 
 ## Workflow rules
