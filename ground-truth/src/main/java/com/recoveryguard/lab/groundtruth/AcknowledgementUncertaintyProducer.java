@@ -203,10 +203,10 @@ final class AcknowledgementUncertaintyProducer {
             primaryFailure = exception;
         } finally {
             if (toxicInstalled && proxyName != null) {
-                try {
-                    toxiproxy.removeToxic(proxyName, toxicName);
+                Exception cleanupException = attemptToxicRemoval(toxiproxy, proxyName, toxicName);
+                if (cleanupException == null) {
                     toxicRemovalConfirmed = true;
-                } catch (Exception cleanupException) {
+                } else {
                     if (primaryFailure == null) {
                         primaryFailure = new IOException("Could not remove RG-06 Toxiproxy toxic", cleanupException);
                     } else {
@@ -280,6 +280,16 @@ final class AcknowledgementUncertaintyProducer {
         return new Result(run.runId(), warmupRecordId, uncertainRecordId,
                 "UNKNOWN", leaderBrokerId, proxyName,
                 requestTimeoutMs, downstreamLatencyMs, true);
+    }
+
+    static Exception attemptToxicRemoval(
+            ToxiproxyController controller, String proxyName, String toxicName) {
+        try {
+            controller.removeToxic(proxyName, toxicName);
+            return null;
+        } catch (Exception exception) {
+            return exception;
+        }
     }
 
     private static void appendIntent(

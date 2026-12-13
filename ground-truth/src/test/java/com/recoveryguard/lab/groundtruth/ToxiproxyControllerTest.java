@@ -8,7 +8,10 @@ import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class ToxiproxyControllerTest {
 
@@ -42,6 +45,52 @@ class ToxiproxyControllerTest {
         assertThrows(IllegalArgumentException.class,
                 () -> controller.addDownstreamLatency("kafka-1", "rg06-test", 120_001));
     }
+    @Test
+    void cleanupAttemptsToxicRemoval() {
+        class RecordingController extends ToxiproxyController {
+            private boolean removalAttempted;
+
+            RecordingController() {
+                super("http://127.0.0.1:1");
+            }
+
+            @Override
+            void removeToxic(String proxyName, String toxicName) {
+                removalAttempted = true;
+            }
+        }
+        RecordingController controller = new RecordingController();
+
+        assertNull(AcknowledgementUncertaintyProducer.attemptToxicRemoval(
+                controller, "kafka-1", "rg06-test"));
+        assertTrue(controller.removalAttempted);
+    }
+
+    @Test
+    void cleanupReturnsRemovalFailureForTheExperimentToReport() {
+        class FailingController extends ToxiproxyController {
+            private boolean removalAttempted;
+
+            FailingController() {
+                super("http://127.0.0.1:1");
+            }
+
+            @Override
+            void removeToxic(String proxyName, String toxicName) throws IOException {
+                removalAttempted = true;
+                throw new IOException("simulated Toxiproxy removal failure");
+            }
+        }
+        FailingController controller = new FailingController();
+
+        Exception failure = AcknowledgementUncertaintyProducer.attemptToxicRemoval(
+                controller, "kafka-1", "rg06-test");
+
+        assertTrue(controller.removalAttempted);
+        assertNotNull(failure);
+        assertEquals("simulated Toxiproxy removal failure", failure.getMessage());
+    }
+
     @Test
     void readsAndReturnsTheCompleteProxyConfiguration() throws IOException {
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
