@@ -95,20 +95,50 @@ class ToxiproxyControllerTest {
     }
 
     @Test
-    void removesToxicWhenCreationRequestMayHaveSucceededWithoutResponse() throws Exception {
-        RunStore.Run run = createRun();
+    void removesToxicWhenCreationSucceedsButItsHttpResponseIsLost() throws Exception {
+        AtomicBoolean toxicCreated = new AtomicBoolean();
         AtomicBoolean removalAttempted = new AtomicBoolean();
-        ToxicRemover remover = (proxy, toxic) -> removalAttempted.set(true);
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/proxies/kafka-1", exchange -> {
+            if ("POST".equals(exchange.getRequestMethod())
+                    && exchange.getRequestURI().getPath().endsWith("/toxics")) {
+                toxicCreated.set(true);
+                // Simulate Toxiproxy creating the toxic before the HTTP response is lost.
+                exchange.close();
+                return;
+            }
+            if ("DELETE".equals(exchange.getRequestMethod())
+                    && exchange.getRequestURI().getPath().endsWith("/toxics/rg06-test")) {
+                removalAttempted.set(true);
+                exchange.sendResponseHeaders(204, -1);
+                exchange.close();
+                return;
+            }
+            exchange.sendResponseHeaders(404, -1);
+            exchange.close();
+        });
+        server.start();
+        try {
+            ToxiproxyController controller = new ToxiproxyController(
+                    "http://127.0.0.1:" + server.getAddress().getPort());
+            assertThrows(IOException.class,
+                    () -> controller.addDownstreamLatency("kafka-1", "rg06-test", 10_000));
+            assertTrue(toxicCreated.get());
 
-        // The creation call can throw after Toxiproxy creates the toxic.
-        // The caller sets removalRequired before making that request.
-        AcknowledgementUncertaintyProducer.CleanupResult result =
-                AcknowledgementUncertaintyProducer.finishFault(
-                        run, remover, "kafka-1", "rg06-test", "record-3",
-                        "2026-12-13T00:00:00Z", "proxy-config", true);
+            RunStore.Run run = createRun();
+            AcknowledgementUncertaintyProducer.CleanupResult result =
+                    AcknowledgementUncertaintyProducer.finishFault(
+                            run, controller, "kafka-1", "rg06-test", "record-3",
+                            "2026-12-13T00:00:00Z", "proxy-config", true);
 
-        assertTrue(removalAttempted.get());
-        assertTrue(result.toxicRemovalConfirmed());
+            assertTrue(removalAttempted.get());
+            assertTrue(result.toxicRemovalConfirmed());
+            assertEquals(null, result.failure());
+            assertTrue(findFaultEnd(run.ledger().readAll())
+                    .path("toxicRemovalConfirmed").asBoolean());
+        } finally {
+            server.stop(0);
+        }
     }
 
     @Test
