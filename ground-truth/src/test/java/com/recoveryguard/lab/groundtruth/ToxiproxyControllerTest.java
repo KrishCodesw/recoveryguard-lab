@@ -1,19 +1,26 @@
 package com.recoveryguard.lab.groundtruth;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
-import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class ToxiproxyControllerTest {
+    @TempDir
+    Path temporaryDirectory;
 
     @Test
     void rejectsBlankApiUrl() {
@@ -23,7 +30,6 @@ class ToxiproxyControllerTest {
     @Test
     void rejectsUnsafeProxyNamesBeforeSendingARequest() {
         ToxiproxyController controller = new ToxiproxyController("http://127.0.0.1:1");
-
         assertThrows(IllegalArgumentException.class,
                 () -> controller.addDownstreamLatency("../kafka-1", "rg06-test", 10_000));
     }
@@ -31,7 +37,6 @@ class ToxiproxyControllerTest {
     @Test
     void rejectsUnsafeToxicNamesBeforeSendingARequest() {
         ToxiproxyController controller = new ToxiproxyController("http://127.0.0.1:1");
-
         assertThrows(IllegalArgumentException.class,
                 () -> controller.removeToxic("kafka-1", "../toxic"));
     }
@@ -39,56 +44,71 @@ class ToxiproxyControllerTest {
     @Test
     void requiresDownstreamLatencyToExceedZeroAndFitConfiguredLimit() {
         ToxiproxyController controller = new ToxiproxyController("http://127.0.0.1:1");
-
         assertThrows(IllegalArgumentException.class,
                 () -> controller.addDownstreamLatency("kafka-1", "rg06-test", 0));
         assertThrows(IllegalArgumentException.class,
                 () -> controller.addDownstreamLatency("kafka-1", "rg06-test", 120_001));
     }
+
     @Test
-    void cleanupAttemptsToxicRemoval() {
-        class RecordingController extends ToxiproxyController {
-            private boolean removalAttempted;
+    void removesToxicAndRecordsConfirmedCleanupInFaultEndEvent() throws Exception {
+        RunStore.Run run = createRun();
+        AtomicBoolean removalAttempted = new AtomicBoolean();
+        ToxicRemover remover = (proxy, toxic) -> removalAttempted.set(true);
 
-            RecordingController() {
-                super("http://127.0.0.1:1");
-            }
+        AcknowledgementUncertaintyProducer.CleanupResult result =
+                AcknowledgementUncertaintyProducer.finishFault(
+                        run, remover, "kafka-1", "rg06-test", "record-1",
+                        "2026-12-13T00:00:00Z", "{\\"name\\":\\"kafka-1\\"}", true);
 
-            @Override
-            void removeToxic(String proxyName, String toxicName) {
-                removalAttempted = true;
-            }
-        }
-        RecordingController controller = new RecordingController();
-
-        assertNull(AcknowledgementUncertaintyProducer.attemptToxicRemoval(
-                controller, "kafka-1", "rg06-test"));
-        assertTrue(controller.removalAttempted);
+        assertTrue(removalAttempted.get());
+        assertTrue(result.toxicRemovalConfirmed());
+        assertEquals(null, result.failure());
+        JsonNode faultEnd = findFaultEnd(run.ledger().readAll());
+        assertTrue(faultEnd.path("toxicRemovalConfirmed").asBoolean());
+        assertEquals("record-1", faultEnd.path("recordId").asText());
     }
 
     @Test
-    void cleanupReturnsRemovalFailureForTheExperimentToReport() {
-        class FailingController extends ToxiproxyController {
-            private boolean removalAttempted;
+    void failedToxicRemovalIsRecordedAndReturnedAsExperimentFailure() throws Exception {
+        RunStore.Run run = createRun();
+        AtomicBoolean removalAttempted = new AtomicBoolean();
+        ToxicRemover remover = (proxy, toxic) -> {
+            removalAttempted.set(true);
+            throw new IOException("simulated Toxiproxy removal failure");
+        };
 
-            FailingController() {
-                super("http://127.0.0.1:1");
-            }
+        AcknowledgementUncertaintyProducer.CleanupResult result =
+                AcknowledgementUncertaintyProducer.finishFault(
+                        run, remover, "kafka-1", "rg06-test", "record-2",
+                        "2026-12-13T00:00:00Z", "{\\"name\\":\\"kafka-1\\"}", true);
 
-            @Override
-            void removeToxic(String proxyName, String toxicName) throws IOException {
-                removalAttempted = true;
-                throw new IOException("simulated Toxiproxy removal failure");
-            }
-        }
-        FailingController controller = new FailingController();
+        assertTrue(removalAttempted.get());
+        assertFalse(result.toxicRemovalConfirmed());
+        assertNotNull(result.failure());
+        assertEquals("simulated Toxiproxy removal failure", result.failure().getMessage());
+        JsonNode faultEnd = findFaultEnd(run.ledger().readAll());
+        assertFalse(faultEnd.path("toxicRemovalConfirmed").asBoolean());
+        assertEquals(IOException.class.getName(), faultEnd.path("cleanupErrorType").asText());
+        assertEquals("simulated Toxiproxy removal failure",
+                faultEnd.path("cleanupErrorMessage").asText());
+    }
 
-        Exception failure = AcknowledgementUncertaintyProducer.attemptToxicRemoval(
-                controller, "kafka-1", "rg06-test");
+    @Test
+    void removesToxicWhenCreationRequestMayHaveSucceededWithoutResponse() throws Exception {
+        RunStore.Run run = createRun();
+        AtomicBoolean removalAttempted = new AtomicBoolean();
+        ToxicRemover remover = (proxy, toxic) -> removalAttempted.set(true);
 
-        assertTrue(controller.removalAttempted);
-        assertNotNull(failure);
-        assertEquals("simulated Toxiproxy removal failure", failure.getMessage());
+        // The creation call can throw after Toxiproxy creates the toxic.
+        // The caller sets removalRequired before making that request.
+        AcknowledgementUncertaintyProducer.CleanupResult result =
+                AcknowledgementUncertaintyProducer.finishFault(
+                        run, remover, "kafka-1", "rg06-test", "record-3",
+                        "2026-12-13T00:00:00Z", "{\\"name\\":\\"kafka-1\\"}", true);
+
+        assertTrue(removalAttempted.get());
+        assertTrue(result.toxicRemovalConfirmed());
     }
 
     @Test
@@ -112,5 +132,22 @@ class ToxiproxyControllerTest {
         } finally {
             server.stop(0);
         }
+    }
+
+    private RunStore.Run createRun() throws IOException {
+        return new RunStore(temporaryDirectory).create(
+                "rg06-cleanup-" + System.nanoTime(),
+                "rg06-test-topic",
+                "localhost:29092",
+                "RG-06 cleanup unit test",
+                false,
+                0);
+    }
+
+    private static JsonNode findFaultEnd(List<JsonNode> events) {
+        return events.stream()
+                .filter(event -> event.path("eventType").asText().equals("RG06_FAULT_END"))
+                .findFirst()
+                .orElseThrow();
     }
 }
