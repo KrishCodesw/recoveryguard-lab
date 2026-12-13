@@ -53,6 +53,17 @@ final class ToxiproxyController {
         throw new IOException("Toxiproxy did not become ready within " + timeout, lastFailure);
     }
 
+    String describeProxy(String proxyName) throws IOException, InterruptedException {
+        requireSafeName(proxyName, "proxyName");
+        HttpRequest request = HttpRequest.newBuilder(proxyUri(proxyName, ""))
+                .timeout(Duration.ofSeconds(5))
+                .GET()
+                .build();
+        HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString());
+        requireSuccess(response, "read proxy configuration");
+        return response.body();
+    }
+
     void addDownstreamLatency(String proxyName, String toxicName, long latencyMs)
             throws IOException, InterruptedException {
         requireSafeName(proxyName, "proxyName");
