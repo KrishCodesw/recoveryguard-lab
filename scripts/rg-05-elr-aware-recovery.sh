@@ -391,8 +391,9 @@ jq -n --arg runId "$RUN_ID" --arg topic "$TOPIC" --argjson candidate "$candidate
   '{schemaVersion:1,scenarioId:"RG-05",runId:$runId,kafkaVersion:"4.4.0",topic:$topic,failureModel:"network-isolation; broker processes and named volumes remain running",candidate:$eligibility[0],election:$election[0],workload:{confirmedWrites:$count,acks:"all",minInsyncReplicas:2},independentVerification:$verification[0]}' > "$RUN_DIR/scenario.json"
 (
   cd "$RUN_DIR"
-  find . -type f ! -name evidence.sha256 ! -name evidence-files.list -print0 > evidence-files.list
-  sort -z evidence-files.list | xargs -0 sha256sum > evidence.sha256
-  rm evidence-files.list
+  file_list="$(mktemp)"
+  find . -type f ! -name evidence.sha256 -print0 > "$file_list"
+  sort -z "$file_list" | xargs -0 sha256sum > evidence.sha256
+  rm -f "$file_list"
 )
 echo "RG-05 PASS: observed ELR candidate $candidate elected leader; independent ledger verification passed."
