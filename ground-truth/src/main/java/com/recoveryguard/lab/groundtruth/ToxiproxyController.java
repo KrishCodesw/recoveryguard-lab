@@ -14,7 +14,7 @@ import java.util.regex.Pattern;
  * <p>The Lab uses a downstream latency toxic to delay broker-to-producer
  * responses on one broker path. The ProduceRequest path remains available.</p>
  */
-final class ToxiproxyController {
+final class ToxiproxyController implements ToxicRemover {
     private static final Pattern SAFE_NAME = Pattern.compile("[A-Za-z0-9._-]{1,80}");
 
     private final URI baseUri;
@@ -53,6 +53,17 @@ final class ToxiproxyController {
         throw new IOException("Toxiproxy did not become ready within " + timeout, lastFailure);
     }
 
+    String describeProxy(String proxyName) throws IOException, InterruptedException {
+        requireSafeName(proxyName, "proxyName");
+        HttpRequest request = HttpRequest.newBuilder(proxyUri(proxyName, ""))
+                .timeout(Duration.ofSeconds(5))
+                .GET()
+                .build();
+        HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString());
+        requireSuccess(response, "read proxy configuration");
+        return response.body();
+    }
+
     void addDownstreamLatency(String proxyName, String toxicName, long latencyMs)
             throws IOException, InterruptedException {
         requireSafeName(proxyName, "proxyName");
@@ -83,7 +94,7 @@ final class ToxiproxyController {
         requireSuccess(response, "add downstream latency toxic");
     }
 
-    void removeToxic(String proxyName, String toxicName) throws IOException, InterruptedException {
+    public void removeToxic(String proxyName, String toxicName) throws IOException, InterruptedException {
         requireSafeName(proxyName, "proxyName");
         requireSafeName(toxicName, "toxicName");
         HttpRequest request = HttpRequest.newBuilder(proxyUri(proxyName, "/toxics/" + toxicName))

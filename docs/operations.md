@@ -136,6 +136,8 @@ RG-06 uses a separate Kafka listener that routes client connections through Toxi
 
 The runner uses one confirmed warm-up record, then sends one record with `acks=all`, `retries=0`, and idempotence disabled. It records the send intent before the send. The expected producer result is `OUTCOME_UNKNOWN`.
 
+The producer records the selected proxy configuration before fault injection. The append-only ledger records `RG06_FAULT_START`, `RG06_FAULT_ACTIVATED`, and `RG06_FAULT_END`. These events include the target broker, proxy and toxic names, full proxy configuration, downstream stream, latency, jitter, toxicity, and fault start/end timestamps. The runner attempts toxic removal even if the toxic-creation request fails or its response is lost. A run is not clean if the ledger cannot confirm toxic removal.
+
 The independent verifier must find the warm-up record and the unknown record. It must report one confirmed write preserved, one unknown outcome found, zero missing confirmed writes, and status `INCONCLUSIVE`.
 
 Do not interpret `INCONCLUSIVE` as data loss or as a pass. Preserve the manifest, event ledger, verification report, and evidence bundle.

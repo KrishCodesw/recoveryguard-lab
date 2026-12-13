@@ -11,6 +11,8 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
@@ -79,6 +81,10 @@ final class AcknowledgementUncertaintyProducer {
         int leaderBrokerId = -1;
         String toxicName = "rg06-" + UUID.randomUUID().toString().replace("-", "");
         boolean toxicInstalled = false;
+        boolean faultStartRecorded = false;
+        boolean toxicRemovalConfirmed = false;
+        String faultStartedAt = null;
+        String proxyConfiguration = null;
         boolean uncertainOutcomeRecorded = false;
         boolean timeoutObserved = false;
         KafkaProducer<String, String> producer = null;
@@ -122,18 +128,33 @@ final class AcknowledgementUncertaintyProducer {
             proxyName = "kafka-" + leaderBrokerId;
 
             appendIntent(run, uncertainRecordId, uncertainHash, payloadBytes);
-            run.ledger().append("RG06_FAULT_START", Map.of(
-                    "recordId", uncertainRecordId,
-                    "targetBrokerId", leaderBrokerId,
-                    "proxyName", proxyName,
-                    "toxicName", toxicName,
-                    "toxicType", "latency",
-                    "toxicStream", "downstream",
-                    "downstreamLatencyMs", downstreamLatencyMs,
-                    "producerRequestTimeoutMs", requestTimeoutMs));
+            proxyConfiguration = toxiproxy.describeProxy(proxyName);
+            faultStartedAt = Instant.now().toString();
+            run.ledger().append("RG06_FAULT_START", Map.ofEntries(
+                    Map.entry("recordId", uncertainRecordId),
+                    Map.entry("targetBrokerId", leaderBrokerId),
+                    Map.entry("proxyName", proxyName),
+                    Map.entry("proxyConfiguration", proxyConfiguration),
+                    Map.entry("toxicName", toxicName),
+                    Map.entry("toxicType", "latency"),
+                    Map.entry("toxicStream", "downstream"),
+                    Map.entry("toxicToxicity", 1.0),
+                    Map.entry("downstreamLatencyMs", downstreamLatencyMs),
+                    Map.entry("downstreamJitterMs", 0),
+                    Map.entry("producerRequestTimeoutMs", requestTimeoutMs),
+                    Map.entry("startedAt", faultStartedAt),
+                    Map.entry("activationState", "REQUESTED")));
+            faultStartRecorded = true;
 
+            // Set this before the request. The API may create the toxic even if
+            // the client loses the HTTP response, so cleanup must still run.
             toxicInstalled = true;
             toxiproxy.addDownstreamLatency(proxyName, toxicName, downstreamLatencyMs);
+            run.ledger().append("RG06_FAULT_ACTIVATED", Map.of(
+                    "recordId", uncertainRecordId,
+                    "proxyName", proxyName,
+                    "toxicName", toxicName,
+                    "activatedAt", Instant.now().toString()));
 
             try {
                 var metadata = producer.send(
@@ -183,14 +204,17 @@ final class AcknowledgementUncertaintyProducer {
         } catch (Exception exception) {
             primaryFailure = exception;
         } finally {
-            if (toxicInstalled && proxyName != null) {
-                try {
-                    toxiproxy.removeToxic(proxyName, toxicName);
-                } catch (Exception cleanupException) {
+            if (faultStartRecorded) {
+                CleanupResult cleanup = finishFault(
+                        run, toxiproxy, proxyName, toxicName, uncertainRecordId,
+                        faultStartedAt, proxyConfiguration, toxicInstalled);
+                toxicRemovalConfirmed = cleanup.toxicRemovalConfirmed();
+                if (cleanup.failure() != null) {
                     if (primaryFailure == null) {
-                        primaryFailure = new IOException("Could not remove RG-06 Toxiproxy toxic", cleanupException);
+                        primaryFailure = new IOException(
+                                "RG-06 fault cleanup was not confirmed", cleanup.failure());
                     } else {
-                        primaryFailure.addSuppressed(cleanupException);
+                        primaryFailure.addSuppressed(cleanup.failure());
                     }
                 }
             }
@@ -242,6 +266,54 @@ final class AcknowledgementUncertaintyProducer {
         return new Result(run.runId(), warmupRecordId, uncertainRecordId,
                 "UNKNOWN", leaderBrokerId, proxyName,
                 requestTimeoutMs, downstreamLatencyMs, true);
+    }
+
+    static CleanupResult finishFault(
+            RunStore.Run run,
+            ToxicRemover controller,
+            String proxyName,
+            String toxicName,
+            String recordId,
+            String startedAt,
+            String proxyConfiguration,
+            boolean removalRequired) {
+        boolean removalConfirmed = !removalRequired;
+        Exception failure = null;
+        if (removalRequired) {
+            try {
+                controller.removeToxic(proxyName, toxicName);
+                removalConfirmed = true;
+            } catch (Exception exception) {
+                failure = exception;
+            }
+        }
+
+        Map<String, Object> fields = new HashMap<>();
+        fields.put("recordId", recordId);
+        fields.put("proxyName", proxyName);
+        fields.put("toxicName", toxicName);
+        fields.put("startedAt", startedAt);
+        fields.put("endedAt", Instant.now().toString());
+        fields.put("toxicRemovalConfirmed", removalConfirmed);
+        fields.put("proxyConfiguration", proxyConfiguration);
+        if (failure != null) {
+            fields.put("cleanupErrorType", failure.getClass().getName());
+            fields.put("cleanupErrorMessage", safeMessage(failure));
+        }
+
+        try {
+            run.ledger().append("RG06_FAULT_END", fields);
+        } catch (IOException ledgerException) {
+            if (failure == null) {
+                failure = ledgerException;
+            } else {
+                failure.addSuppressed(ledgerException);
+            }
+        }
+        return new CleanupResult(removalConfirmed, failure);
+    }
+
+    record CleanupResult(boolean toxicRemovalConfirmed, Exception failure) {
     }
 
     private static void appendIntent(
