@@ -11,6 +11,8 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
@@ -202,33 +204,17 @@ final class AcknowledgementUncertaintyProducer {
         } catch (Exception exception) {
             primaryFailure = exception;
         } finally {
-            if (toxicInstalled && proxyName != null) {
-                Exception cleanupException = attemptToxicRemoval(toxiproxy, proxyName, toxicName);
-                if (cleanupException == null) {
-                    toxicRemovalConfirmed = true;
-                } else {
-                    if (primaryFailure == null) {
-                        primaryFailure = new IOException("Could not remove RG-06 Toxiproxy toxic", cleanupException);
-                    } else {
-                        primaryFailure.addSuppressed(cleanupException);
-                    }
-                }
-            }
             if (faultStartRecorded) {
-                try {
-                    run.ledger().append("RG06_FAULT_END", Map.of(
-                            "recordId", uncertainRecordId,
-                            "proxyName", proxyName,
-                            "toxicName", toxicName,
-                            "startedAt", faultStartedAt,
-                            "endedAt", Instant.now().toString(),
-                            "toxicRemovalConfirmed", toxicRemovalConfirmed,
-                            "proxyConfiguration", proxyConfiguration));
-                } catch (IOException ledgerException) {
+                CleanupResult cleanup = finishFault(
+                        run, toxiproxy, proxyName, toxicName, uncertainRecordId,
+                        faultStartedAt, proxyConfiguration, toxicInstalled);
+                toxicRemovalConfirmed = cleanup.toxicRemovalConfirmed();
+                if (cleanup.failure() != null) {
                     if (primaryFailure == null) {
-                        primaryFailure = new IOException("Could not record RG-06 fault end event", ledgerException);
+                        primaryFailure = new IOException(
+                                "RG-06 fault cleanup was not confirmed", cleanup.failure());
                     } else {
-                        primaryFailure.addSuppressed(ledgerException);
+                        primaryFailure.addSuppressed(cleanup.failure());
                     }
                 }
             }
@@ -282,14 +268,52 @@ final class AcknowledgementUncertaintyProducer {
                 requestTimeoutMs, downstreamLatencyMs, true);
     }
 
-    static Exception attemptToxicRemoval(
-            ToxiproxyController controller, String proxyName, String toxicName) {
-        try {
-            controller.removeToxic(proxyName, toxicName);
-            return null;
-        } catch (Exception exception) {
-            return exception;
+    static CleanupResult finishFault(
+            RunStore.Run run,
+            ToxicRemover controller,
+            String proxyName,
+            String toxicName,
+            String recordId,
+            String startedAt,
+            String proxyConfiguration,
+            boolean removalRequired) {
+        boolean removalConfirmed = !removalRequired;
+        Exception failure = null;
+        if (removalRequired) {
+            try {
+                controller.removeToxic(proxyName, toxicName);
+                removalConfirmed = true;
+            } catch (Exception exception) {
+                failure = exception;
+            }
         }
+
+        Map<String, Object> fields = new HashMap<>();
+        fields.put("recordId", recordId);
+        fields.put("proxyName", proxyName);
+        fields.put("toxicName", toxicName);
+        fields.put("startedAt", startedAt);
+        fields.put("endedAt", Instant.now().toString());
+        fields.put("toxicRemovalConfirmed", removalConfirmed);
+        fields.put("proxyConfiguration", proxyConfiguration);
+        if (failure != null) {
+            fields.put("cleanupErrorType", failure.getClass().getName());
+            fields.put("cleanupErrorMessage", safeMessage(failure));
+        }
+
+        try {
+            run.ledger().append("RG06_FAULT_END", fields);
+        } catch (IOException ledgerException) {
+            if (failure == null) {
+                failure = ledgerException;
+            } else {
+                failure.addSuppressed(ledgerException);
+            }
+        }
+        return new CleanupResult(removalConfirmed, failure);
+    }
+
+    record CleanupResult(boolean toxicRemovalConfirmed, Exception failure) {
     }
 
     private static void appendIntent(
