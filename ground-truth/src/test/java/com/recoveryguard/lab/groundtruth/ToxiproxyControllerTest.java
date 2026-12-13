@@ -112,7 +112,7 @@ class ToxiproxyControllerTest {
     }
 
     @Test
-    void readsAndReturnsTheCompleteProxyConfiguration() throws IOException {
+    void readsAndReturnsTheCompleteProxyConfiguration() throws Exception {
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         String configuration = """
                 {"name":"kafka-1","listen":"0.0.0.0:8666","upstream":"kafka-1:29093","enabled":true}
