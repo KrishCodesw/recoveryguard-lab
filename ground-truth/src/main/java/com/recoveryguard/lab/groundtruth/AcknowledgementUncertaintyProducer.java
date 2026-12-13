@@ -128,20 +128,20 @@ final class AcknowledgementUncertaintyProducer {
             appendIntent(run, uncertainRecordId, uncertainHash, payloadBytes);
             proxyConfiguration = toxiproxy.describeProxy(proxyName);
             faultStartedAt = Instant.now().toString();
-            run.ledger().append("RG06_FAULT_START", Map.of(
-                    "recordId", uncertainRecordId,
-                    "targetBrokerId", leaderBrokerId,
-                    "proxyName", proxyName,
-                    "proxyConfiguration", proxyConfiguration,
-                    "toxicName", toxicName,
-                    "toxicType", "latency",
-                    "toxicStream", "downstream",
-                    "toxicToxicity", 1.0,
-                    "downstreamLatencyMs", downstreamLatencyMs,
-                    "downstreamJitterMs", 0,
-                    "producerRequestTimeoutMs", requestTimeoutMs,
-                    "startedAt", faultStartedAt,
-                    "activationState", "REQUESTED"));
+            run.ledger().append("RG06_FAULT_START", Map.ofEntries(
+                    Map.entry("recordId", uncertainRecordId),
+                    Map.entry("targetBrokerId", leaderBrokerId),
+                    Map.entry("proxyName", proxyName),
+                    Map.entry("proxyConfiguration", proxyConfiguration),
+                    Map.entry("toxicName", toxicName),
+                    Map.entry("toxicType", "latency"),
+                    Map.entry("toxicStream", "downstream"),
+                    Map.entry("toxicToxicity", 1.0),
+                    Map.entry("downstreamLatencyMs", downstreamLatencyMs),
+                    Map.entry("downstreamJitterMs", 0),
+                    Map.entry("producerRequestTimeoutMs", requestTimeoutMs),
+                    Map.entry("startedAt", faultStartedAt),
+                    Map.entry("activationState", "REQUESTED")));
             faultStartRecorded = true;
 
             // Set this before the request. The API may create the toxic even if
