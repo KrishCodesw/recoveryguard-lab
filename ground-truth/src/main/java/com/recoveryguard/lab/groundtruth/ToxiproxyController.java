@@ -14,7 +14,7 @@ import java.util.regex.Pattern;
  * <p>The Lab uses a downstream latency toxic to delay broker-to-producer
  * responses on one broker path. The ProduceRequest path remains available.</p>
  */
-final class ToxiproxyController {
+final class ToxiproxyController implements ToxicRemover {
     private static final Pattern SAFE_NAME = Pattern.compile("[A-Za-z0-9._-]{1,80}");
 
     private final URI baseUri;
