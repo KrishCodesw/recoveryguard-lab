@@ -59,7 +59,7 @@ class ToxiproxyControllerTest {
         AcknowledgementUncertaintyProducer.CleanupResult result =
                 AcknowledgementUncertaintyProducer.finishFault(
                         run, remover, "kafka-1", "rg06-test", "record-1",
-                        "2026-12-13T00:00:00Z", "{\\"name\\":\\"kafka-1\\"}", true);
+                        "2026-12-13T00:00:00Z", "proxy-config", true);
 
         assertTrue(removalAttempted.get());
         assertTrue(result.toxicRemovalConfirmed());
@@ -81,7 +81,7 @@ class ToxiproxyControllerTest {
         AcknowledgementUncertaintyProducer.CleanupResult result =
                 AcknowledgementUncertaintyProducer.finishFault(
                         run, remover, "kafka-1", "rg06-test", "record-2",
-                        "2026-12-13T00:00:00Z", "{\\"name\\":\\"kafka-1\\"}", true);
+                        "2026-12-13T00:00:00Z", "proxy-config", true);
 
         assertTrue(removalAttempted.get());
         assertFalse(result.toxicRemovalConfirmed());
@@ -105,7 +105,7 @@ class ToxiproxyControllerTest {
         AcknowledgementUncertaintyProducer.CleanupResult result =
                 AcknowledgementUncertaintyProducer.finishFault(
                         run, remover, "kafka-1", "rg06-test", "record-3",
-                        "2026-12-13T00:00:00Z", "{\\"name\\":\\"kafka-1\\"}", true);
+                        "2026-12-13T00:00:00Z", "proxy-config", true);
 
         assertTrue(removalAttempted.get());
         assertTrue(result.toxicRemovalConfirmed());
