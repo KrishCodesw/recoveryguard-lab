@@ -397,12 +397,27 @@ During the outage, broker liveness is checked through process state and TCP list
 
 ## RG-05 — ELR-aware leader recovery after multiple failures
 
+<escape>**Status: IMPLEMENTED — three isolated recovery repetitions are pending CI evidence.**</escape>
+
+The live Kafka 4.4.0 preflight passed. It confirmed finalized ELR feature level 1, exposed the partition `Elr` and `LastKnownElr` fields, and independently verified 100/100 baseline writes. The first recovery attempt ([run 48965581657](https://github.com/KrishCodesw/recoveryguard-lab/actions/runs/48965581657)) failed in its first repetition. The runner isolated the intended candidate while ISR still had two members. Since `min.insync.replicas=2`, that transition did not add the candidate to ELR.
+
+The runner now uses the required sequence:
+1. Isolate a precondition follower. Require ISR=2, with the intended candidate still in ISR and ELR empty.
+2. Isolate the intended candidate. Require ISR=1 and require the candidate in the actual `Elr` field.
+3. Isolate the final ISR member. Require ISR=0 while all three dedicated controllers remain healthy.
+4. Reconnect only the candidate. Require Kafka to elect it as leader from ELR.
+5. Restore the other brokers. Require ISR=3 and pass independent ledger verification.
+
+The workflow runs three unique topics and run IDs. It retains manifests, state timelines, failure markers, verifier reports, evidence bundles, and checksums. The corrected sequence has not yet passed CI. Do not mark RG-05 accepted until all three repetitions pass.
+
+**Decision:** FEASIBLE for a controlled network-isolation experiment. Acceptance remains pending three ELR elections and three independent ledger-verification passes.
+
 **Priority:** Advanced  
-**Lab profile:** Kafka 4.4.0; separate run manifest and ELR capability preflight
+**Lab profile:** Kafka 4.4.0; dedicated controllers and six brokers; network isolation only
 
 ### Real failure mechanism
 
-Kafka 4.x can use Eligible Leader Replicas (ELR). A replica outside the ISR can still be an eligible leader when it has the required data state. Leader selection is therefore not fully described by the ISR list alone.
+Kafka adds a replica removed from the current ISR to ELR when the proposed ISR falls below `min.insync.replicas`. A transition from ISR=3 to ISR=2 does not cross a minimum of two. The candidate must be removed on the next transition, from ISR=2 to ISR=1.
 
 ### Question
 
@@ -411,35 +426,24 @@ Can RecoveryGuard identify which replica was eligible for election and validate 
 ### Preconditions
 
 - Record the Kafka version, metadata version, and ELR feature state.
-- Confirm that the Admin API used by the Lab can read the ELR state for each test partition.
+- Confirm that the Admin API used by the Lab can read ELR state for the test partition.
 - Capture ISR, ELR, leader, replicas, and relevant configuration before every injected failure.
-- Do not change `min.insync.replicas` during the test. Kafka documents that changing this setting can clear ELR state.
+- Do not change `min.insync.replicas` during the test.
 - Use `acks=all` and the external confirmed-write ledger.
-
-### Sequence
-
-1. Start with a healthy RF=3 partition.
-2. Produce and verify confirmed writes.
-3. Create a controlled replica state in which the controller reports an ELR candidate.
-4. Record the ELR candidate and its fencing state.
-5. Inject failures that remove the current ISR leader candidates.
-6. Observe the leader selected by the controller.
-7. Verify whether the new leader was selected from the ISR or from an unfenced ELR entry.
-8. Compare recovered records against the external ledger.
-9. Repeat with a different replica state, where no usable ELR candidate is present, if the cluster configuration supports that test.
+- Keep all three KRaft controllers healthy during broker isolation.
 
 ### Expected safe result
 
 - The test records actual ELR state. It does not infer ELR membership from replica assignment or ISR membership.
-- The elected leader matches Kafka's documented eligible-leader rules for the tested feature state.
+- The candidate appears in ELR before the election.
+- The elected leader is the recorded, unfenced ELR candidate while ISR is empty.
+- All replicas return to ISR after network recovery.
 - Confirmed writes remain present.
-- If no safe leader can be elected, the run is recorded as unavailable or incomplete. It must not be called a successful recovery merely because an alternate path was forced.
+- If no safe leader can be elected, record the run as unavailable or incomplete. Do not call it a successful recovery.
 
 ### Important correction
 
-Do not use a generic forced unclean-election test as a substitute for this scenario. Kafka 4.4 ELR changes the candidate selection path. The test must discover the active feature state and actual candidate list before failure injection.
-
----
+Do not use a generic forced unclean-election test as a substitute for this scenario. A leader change without prior ELR evidence is not an ELR proof.
 
 ## RG-06 — Producer acknowledgement uncertainty during failover
 
@@ -710,7 +714,7 @@ The artifacts contain the manifests, event ledgers, reassignment and partition-s
 | RG-02 | Six-broker dedicated-controller profile; throttled reassignment runner and independent ledger/verifier | Three clean 32,000-record repetitions; 96,000/96,000 confirmed writes preserved; second broker failure during active reassignment; final target placement and throttle cleanup verified; runs [47798412601](https://github.com/KrishCodesw/recoveryguard-lab/actions/runs/47798412601) and [47628225997](https://github.com/KrishCodesw/recoveryguard-lab/actions/runs/47628225997) | Lab acceptance passed for P2 assertions; Product integration not run |
 | RG-03 | Not implemented | None | BLOCKED — shared data/metadata path; requires isolated data-volume fault testing |
 | RG-04 | Dedicated-controller runner with role preflight, controller-majority stop, metadata-mutation probe, producer-outcome capture, quorum restoration, and independent ledger verification | Three isolated repetitions are defined in CI; no completed run evidence yet | Implementation added in P7; acceptance pending three passing repetitions |
-| RG-05 | Not implemented | None | Open; requires actual ELR state and eligibility evidence |
+| RG-05 | Live ELR preflight, network-isolation recovery runner, and three-repetition workflow (P9) | Live preflight PASS (feature level 1; 100/100 baseline writes); recovery repetitions pending | IMPLEMENTED — acceptance pending three clean ELR candidate elections and independent ledger verification; see [feasibility review](rg-05-feasibility.md) |
 | RG-06 | Toxiproxy acknowledgement-uncertainty runner | Five Lab repetitions; five confirmed writes preserved and five unknown outcomes found | Lab acceptance passed; five-run Product integration passed in [47523018475](https://github.com/KrishCodesw/recoveryguard/actions/runs/47523018475) and [47612092604](https://github.com/KrishCodesw/recoveryguard/actions/runs/47612092604) |
 | RG-07 | Not implemented | None | BLOCKED — one-host topology; requires independent VMs or cloud/Kubernetes AZs |
 | RG-08 | Short follower-outage and observation-gap runner | Five isolated runs; 75,000/75,000 confirmed writes preserved; high-frequency monitor observed ISR 3→2→3 while sparse endpoints matched | Lab acceptance passed; five-run Product integration passed in [47523018475](https://github.com/KrishCodesw/recoveryguard/actions/runs/47523018475) and [47612092604](https://github.com/KrishCodesw/recoveryguard/actions/runs/47612092604) |

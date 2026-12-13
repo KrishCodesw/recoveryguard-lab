@@ -1,0 +1,99 @@
+name: RG-05 ELR-aware recovery
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "docker-compose.rg02.yml"
+      - "scripts/rg-05-elr-aware-recovery.sh"
+      - "ground-truth/**"
+      - ".github/workflows/rg05-elr-recovery.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rg05-elr-recovery-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  elr-recovery:
+    name: Three isolated ELR recovery repetitions
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      RG05_COMPOSE_PROJECT: rg05-recovery
+      RG05_OUTPUT: runs/rg05-recovery
+      RG05_RECORD_COUNT: "300"
+      RG05_STATE_TIMEOUT_SECONDS: "120"
+    steps:
+      - name: Check out source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Set up Java 17
+        uses: actions/setup-java@c5195efecf7bdfc987ee8bae7a71cb8b11521c00 # v4.7.1
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: maven
+          cache-dependency-path: ground-truth/pom.xml
+
+      - name: Validate topology and runner syntax
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker compose -p "$RG05_COMPOSE_PROJECT" -f docker-compose.rg02.yml config --quiet
+          bash -n scripts/rg-05-elr-aware-recovery.sh
+
+      - name: Prepare evidence directory
+        run: |
+          mkdir -p "$RG05_OUTPUT" runs
+          chmod 0777 "$RG05_OUTPUT" runs
+
+      - name: Start isolated dedicated-controller and six-broker topology
+        run: docker compose -p "$RG05_COMPOSE_PROJECT" -f docker-compose.rg02.yml up -d --wait --wait-timeout 300
+
+      - name: Build independent ground-truth verifier
+        run: mvn --batch-mode --no-transfer-progress -f ground-truth/pom.xml clean verify
+
+      - name: Run three isolated ELR recovery repetitions
+        shell: bash
+        run: |
+          set -euo pipefail
+          for repetition in 1 2 3; do
+            run_id="ci-rg05-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$repetition"
+            topic="rg05-elr-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$repetition"
+            echo "::group::RG-05 repetition $repetition"
+            bash scripts/rg-05-elr-aware-recovery.sh "$run_id" "$topic" "$RG05_OUTPUT"
+            echo "::endgroup::"
+          done
+
+      - name: Verify three passing evidence bundles
+        shell: bash
+        run: |
+          set -euo pipefail
+          for repetition in 1 2 3; do
+            run_id="ci-rg05-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$repetition"
+            report="$RG05_OUTPUT/reports/$run_id-verification.json"
+            scenario="$RG05_OUTPUT/$run_id/scenario.json"
+            jq -e '.status=="PASS" and .scanComplete==true and .missingConfirmedWrites==0' "$report"
+            jq -e '.scenarioId=="RG-05" and .candidate.candidateObservedInElr==true and .election.elrElectionObserved==true and .independentVerification.status=="PASS"' "$scenario"
+            test -s "$RG05_OUTPUT/$run_id/evidence.sha256"
+          done
+
+      - name: Preserve all run evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: rg05-elr-recovery-evidence
+          path: runs/rg05-recovery
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Show Kafka and controller logs on failure
+        if: failure()
+        run: docker compose -p "$RG05_COMPOSE_PROJECT" -f docker-compose.rg02.yml logs --no-color
+
+      - name: Clean up isolated RG-05 topology
+        if: always()
+        run: docker compose -p "$RG05_COMPOSE_PROJECT" -f docker-compose.rg02.yml down --volumes --remove-orphans
