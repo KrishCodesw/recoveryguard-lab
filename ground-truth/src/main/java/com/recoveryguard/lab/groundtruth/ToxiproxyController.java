@@ -94,7 +94,7 @@ final class ToxiproxyController implements ToxicRemover {
         requireSuccess(response, "add downstream latency toxic");
     }
 
-    void removeToxic(String proxyName, String toxicName) throws IOException, InterruptedException {
+    public void removeToxic(String proxyName, String toxicName) throws IOException, InterruptedException {
         requireSafeName(proxyName, "proxyName");
         requireSafeName(toxicName, "toxicName");
         HttpRequest request = HttpRequest.newBuilder(proxyUri(proxyName, "/toxics/" + toxicName))
