@@ -9,7 +9,6 @@ JAR="ground-truth/target/ground-truth-0.1.0-SNAPSHOT.jar"
 COUNT="${RG05_RECORD_COUNT:-300}"
 TIMEOUT="${RG05_STATE_TIMEOUT_SECONDS:-90}"
 BROKERS=(101 102 103 104 105 106)
-INTERNAL="rg02-broker-101:19092,rg02-broker-102:19092,rg02-broker-103:19092,rg02-broker-104:19092,rg02-broker-105:19092,rg02-broker-106:19092"
 EXTERNAL="localhost:29101,localhost:29102,localhost:29103,localhost:29104,localhost:29105,localhost:29106"
 RUN_DIR="$OUTPUT_DIR/$RUN_ID"
 REPORT="$OUTPUT_DIR/reports/$RUN_ID-verification.json"
@@ -61,7 +60,7 @@ describe_topic() {
 }
 quorum() {
   local status="" attempt
-  for attempt in 1 2 3; do
+  for ((attempt=0; attempt<3; attempt++)); do
     if status="$(dc exec -T rg02-controller-1 /opt/kafka/bin/kafka-metadata-quorum.sh --bootstrap-controller rg02-controller-1:9093 describe --status 2>/dev/null)" && [[ -n "$status" ]]; then
       printf '%s\n' "$status"
       return 0
@@ -133,7 +132,7 @@ reconnect_broker() {
       java -jar "$JAR" failure-end --output-dir "$OUTPUT_DIR" --run-id "$RUN_ID" \
         --failure-id "${FAILURE_IDS[$i]}" --result completed \
         --details "Broker network endpoint restored; broker process and persistent log volume were not restarted."
-      FAILURE_ENDED[$i]=1
+      FAILURE_ENDED[i]=1
     fi
   done
   jq -cn --arg service "$service" --argjson broker "$broker" \
@@ -392,6 +391,8 @@ jq -n --arg runId "$RUN_ID" --arg topic "$TOPIC" --argjson candidate "$candidate
   '{schemaVersion:1,scenarioId:"RG-05",runId:$runId,kafkaVersion:"4.4.0",topic:$topic,failureModel:"network-isolation; broker processes and named volumes remain running",candidate:$eligibility[0],election:$election[0],workload:{confirmedWrites:$count,acks:"all",minInsyncReplicas:2},independentVerification:$verification[0]}' > "$RUN_DIR/scenario.json"
 (
   cd "$RUN_DIR"
-  find . -type f ! -name evidence.sha256 -print0 | sort -z | xargs -0 sha256sum > evidence.sha256
+  find . -type f ! -name evidence.sha256 ! -name evidence-files.list -print0 > evidence-files.list
+  sort -z evidence-files.list | xargs -0 sha256sum > evidence.sha256
+  rm evidence-files.list
 )
 echo "RG-05 PASS: observed ELR candidate $candidate elected leader; independent ledger verification passed."
