@@ -380,11 +380,7 @@ echo "Running independent ledger verification."
 java -jar "$JAR" verify --output-dir "$OUTPUT_DIR" --run-id "$RUN_ID" \
   --report "$REPORT" --evidence-bundle "$BUNDLE" --timeout-ms 120000 \
   > "$RUN_DIR/verifier.log"
-jq -e --argjson count "$COUNT" '.status=="PASS" and .scanComplete==true \
-  and .confirmedWrites==$count and .preservedWrites==$count and .missingConfirmedWrites==0 \
-  and .payloadMismatches==0 and .locationMismatches==0 and .duplicateRecordIds==0 \
-  and .unknownOutcomesFound==0 and .unresolvedIntentsFound==0 \
-  and .contradictoryProducerOutcomes==0' "$REPORT" >/dev/null || {
+jq -e --argjson count "$COUNT" '.status=="PASS" and .scanComplete==true and .confirmedWrites==$count and .preservedWrites==$count and .missingConfirmedWrites==0 and .payloadMismatches==0 and .locationMismatches==0 and .duplicateRecordIds==0 and .unknownOutcomesFound==0 and .unresolvedIntentsFound==0 and .contradictoryProducerOutcomes==0' "$REPORT" >/dev/null || {
   echo "Independent verification failed. Report:" >&2
   cat "$REPORT" >&2
   exit 1
@@ -393,11 +389,7 @@ jq -e --argjson count "$COUNT" '.status=="PASS" and .scanComplete==true \
 jq -n --arg runId "$RUN_ID" --arg topic "$TOPIC" --argjson candidate "$candidate" \
   --argjson count "$COUNT" --slurpfile eligibility "$RUN_DIR/candidate-eligibility.json" \
   --slurpfile election "$RUN_DIR/elr-election-result.json" --slurpfile verification "$REPORT" \
-  '{schemaVersion:1,scenarioId:"RG-05",runId:$runId,kafkaVersion:"4.4.0",topic:$topic, \
-    failureModel:"network-isolation; broker processes and named volumes remain running", \
-    candidate:$eligibility[0],election:$election[0], \
-    workload:{confirmedWrites:$count,acks:"all",minInsyncReplicas:2}, \
-    independentVerification:$verification[0]}' > "$RUN_DIR/scenario.json"
+  '{schemaVersion:1,scenarioId:"RG-05",runId:$runId,kafkaVersion:"4.4.0",topic:$topic,failureModel:"network-isolation; broker processes and named volumes remain running",candidate:$eligibility[0],election:$election[0],workload:{confirmedWrites:$count,acks:"all",minInsyncReplicas:2},independentVerification:$verification[0]}' > "$RUN_DIR/scenario.json"
 (
   cd "$RUN_DIR"
   find . -type f ! -name evidence.sha256 -print0 | sort -z | xargs -0 sha256sum > evidence.sha256
