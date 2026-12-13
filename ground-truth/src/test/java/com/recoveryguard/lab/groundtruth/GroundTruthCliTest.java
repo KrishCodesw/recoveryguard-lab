@@ -3,8 +3,11 @@ package com.recoveryguard.lab.groundtruth;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.io.ByteArrayOutputStream;
+import java.io.PrintStream;
 import java.nio.file.Path;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -12,6 +15,30 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class GroundTruthCliTest {
     @TempDir
     Path temporaryDirectory;
+
+    @Test
+    void helpCommandReturnsZeroAndPrintsCommandList() throws Exception {
+        PrintStream originalOut = System.out;
+        ByteArrayOutputStream captured = new ByteArrayOutputStream();
+        System.setOut(new PrintStream(captured));
+        try {
+            int result = GroundTruthCli.execute(new String[]{"--help"});
+            assertEquals(0, result, "--help must exit 0");
+            String output = captured.toString();
+            assertTrue(output.contains("Commands:"), "help output must list commands");
+            assertTrue(output.contains("controller-id"), "help output must list controller-id");
+            assertTrue(output.contains("produce"), "help output must list produce");
+            assertTrue(output.contains("verify"), "help output must list verify");
+            assertTrue(output.contains("show-ledger"), "help output must list show-ledger");
+        } finally {
+            System.setOut(originalOut);
+        }
+    }
+
+    @Test
+    void bareHelpAliasAlsoReturnsZero() throws Exception {
+        assertEquals(0, GroundTruthCli.execute(new String[]{"help"}));
+    }
 
     @Test
     void rejectsUnknownOptionsBeforeLoadingRun() {
