@@ -46,8 +46,30 @@ internal_bootstrap() {
   printf "%s\n" "$result"
 }
 admin() { local bootstrap; bootstrap="$(internal_bootstrap)"; dc exec -T rg02-controller-1 "/opt/kafka/bin/$1" --bootstrap-server "$bootstrap" "${@:2}"; }
-describe_topic() { admin kafka-topics.sh --describe --topic "$TOPIC"; }
-quorum() { dc exec -T rg02-controller-1 /opt/kafka/bin/kafka-metadata-quorum.sh --bootstrap-controller rg02-controller-1:9093 describe --status; }
+describe_topic() {
+  local desc="" attempt
+  for attempt in 1 2 3 4 5; do
+    if desc="$(admin kafka-topics.sh --describe --topic "$TOPIC" 2>/dev/null)" && [[ -n "$desc" ]]; then
+      printf '%s\n' "$desc"
+      return 0
+    fi
+    sleep 1
+  done
+  echo "describe_topic failed after 5 attempts; last error:" >&2
+  admin kafka-topics.sh --describe --topic "$TOPIC" 2>&1 | head -20 >&2 || true
+  return 1
+}
+quorum() {
+  local status="" attempt
+  for attempt in 1 2 3; do
+    if status="$(dc exec -T rg02-controller-1 /opt/kafka/bin/kafka-metadata-quorum.sh --bootstrap-controller rg02-controller-1:9093 describe --status 2>/dev/null)" && [[ -n "$status" ]]; then
+      printf '%s\n' "$status"
+      return 0
+    fi
+    sleep 1
+  done
+  dc exec -T rg02-controller-1 /opt/kafka/bin/kafka-metadata-quorum.sh --bootstrap-controller rg02-controller-1:9093 describe --status
+}
 service_for() { case "$1" in 101|102|103|104|105|106) echo "rg02-broker-$1";; *) return 1;; esac; }
 partition_line() { awk '/Partition: 0/ && /Leader:/ && /Replicas:/ && /Isr:/ {print; exit}'; }
 field() { awk -v key="$1" '{for(i=1;i<=NF;i++) if($i==key){v=$(i+1);if(v ~ /:$/) exit;gsub(/\[|\]/,"",v);print v;exit}}'; }
@@ -125,13 +147,23 @@ reconnect_all() {
     reconnect_broker "$broker" || true
   done
 }
+on_err() {
+  local rc=$?
+  trap - ERR
+  echo "RG-05 ERROR: command '$BASH_COMMAND' failed with exit code $rc at $(date -u +%Y-%m-%dT%H:%M:%SZ)" >&2
+  echo "--- Current phase: ${CURRENT_PHASE:-unknown} ---" >&2
+  echo "--- Disconnected brokers: ${DISCONNECTED[*]:-none} ---" >&2
+  echo "--- Last partition state ---" >&2
+  describe_topic 2>/dev/null || echo "(describe_topic failed)" >&2
+}
 cleanup() {
   local status=$?
-  trap - EXIT
+  trap - EXIT ERR
   reconnect_all
   exit "$status"
 }
 trap cleanup EXIT
+trap on_err ERR
 
 java -jar "$JAR" create --output-dir "$OUTPUT_DIR" --run-id "$RUN_ID" --topic "$TOPIC" \
   --bootstrap-servers "$EXTERNAL" \
@@ -144,6 +176,7 @@ echo "Checking controller quorum and all six broker endpoints."
 quorum > "$RUN_DIR/controller-quorum-before.txt"
 for broker in "${BROKERS[@]}"; do
   service="$(service_for "$broker")"
+  echo "  Checking broker $broker ($service)..."
   dc exec -T "$service" /opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server "$service:19092" >/dev/null
 done
 dc ps -a > "$RUN_DIR/topology-before.txt"
@@ -153,15 +186,26 @@ admin kafka-features.sh describe > "$RUN_DIR/features-before.txt"
 grep -F "eligible.leader.replicas.version" "$RUN_DIR/features-before.txt"
 grep -E "FinalizedVersionLevel:[[:space:]]*1([^0-9]|$)" "$RUN_DIR/features-before.txt"
 
+echo "Creating topic $TOPIC with RF=3 and min.insync.replicas=2."
 admin kafka-topics.sh --create --topic "$TOPIC" --partitions 1 --replication-factor 3 \
   --config min.insync.replicas=2 --config cleanup.policy=delete --config retention.ms=3600000 \
   > "$RUN_DIR/topic-create.log"
+echo "Waiting 3 seconds for topic metadata to propagate to all brokers."
+sleep 3
 
+echo "Producing $COUNT confirmed writes with acks=all."
 java -jar "$JAR" produce --output-dir "$OUTPUT_DIR" --run-id "$RUN_ID" \
   --count "$COUNT" --payload-bytes 256 --interval-ms 0 --producer-deadline-seconds 180 \
   > "$RUN_DIR/producer.log" 2>&1
 confirmed="$(jq -Rsc 'split("\n")[:-1] | map(select(length>0)|fromjson) | map(select(.eventType=="ACK_CONFIRMED")) | length' "$LEDGER")"
-[[ "$confirmed" -eq "$COUNT" ]] || { echo "Expected $COUNT confirmed writes, found $confirmed." >&2; exit 1; }
+[[ "$confirmed" -eq "$COUNT" ]] || {
+  echo "Expected $COUNT confirmed writes, found $confirmed. Producer log:" >&2
+  cat "$RUN_DIR/producer.log" >&2
+  exit 1
+}
+
+echo "Waiting 5 seconds for all followers to catch up after the bounded workload."
+sleep 5
 
 initial="$(describe_topic)"
 printf '%s\n' "$initial" > "$RUN_DIR/partition-state-before.txt"
@@ -171,16 +215,16 @@ replicas="$(printf '%s\n' "$line" | field Replicas:)"
 isr="$(printf '%s\n' "$line" | field Isr:)"
 elr="$(printf '%s\n' "$line" | field Elr:)"
 last_elr="$(printf '%s\n' "$line" | field LastKnownElr:)"
-[[ -n "$leader" && -n "$replicas" && -n "$isr" ]] || { echo "Could not parse initial partition metadata." >&2; exit 1; }
-[[ "$(tr ',' '\n' <<< "$replicas" | wc -l)" -eq 3 ]] || exit 1
-[[ "$(tr ',' '\n' <<< "$isr" | wc -l)" -eq 3 ]] || { echo "Partition did not start with all RF=3 replicas in ISR." >&2; exit 1; }
+[[ -n "$leader" && -n "$replicas" && -n "$isr" ]] || { echo "Could not parse initial partition metadata. Partition line: $line" >&2; exit 1; }
+[[ "$(tr ',' '\n' <<< "$replicas" | wc -l)" -eq 3 ]] || { echo "Expected 3 replicas, got: $replicas" >&2; exit 1; }
+[[ "$(tr ',' '\n' <<< "$isr" | wc -l)" -eq 3 ]] || { echo "Partition did not start with all RF=3 replicas in ISR. ISR: $isr" >&2; exit 1; }
 precondition=""
 candidate=""
 for broker in $(tr ',' ' ' <<< "$replicas"); do
   [[ "$broker" == "$leader" ]] && continue
   if [[ -z "$precondition" ]]; then precondition="$broker"; else candidate="$broker"; fi
 done
-[[ -n "$precondition" && -n "$candidate" ]] || { echo "Expected two followers in the RF=3 replica set." >&2; exit 1; }
+[[ -n "$precondition" && -n "$candidate" ]] || { echo "Expected two followers in the RF=3 replica set. Leader: $leader, Replicas: $replicas" >&2; exit 1; }
 jq -n --arg topic "$TOPIC" --argjson leader "$leader" --argjson candidate "$candidate" \
   --argjson precondition "$precondition" \
   --argjson replicas "$(jq -Rn --arg v "$replicas" '$v|split(",")|map(tonumber)')" \
@@ -194,6 +238,7 @@ snapshot "before-fault" >/dev/null
 
 # First reduce ISR from three to min.insync.replicas (two). ELR must remain empty.
 CURRENT_PHASE="precondition-isolation"
+echo "Isolating precondition broker $precondition (ISR should fall from 3 to 2; ELR must remain empty)."
 disconnect_broker "$precondition" "$CURRENT_PHASE"
 precondition_removed=0
 deadline=$((SECONDS+TIMEOUT))
@@ -207,16 +252,19 @@ while (( SECONDS < deadline )); do
     precondition_removed=1
     break
   fi
-  sleep 2
+  sleep 1
 done
 [[ "$precondition_removed" -eq 1 ]] || {
   echo "Precondition broker $precondition did not leave ISR at size two with ELR empty." >&2
+  echo "Current ISR: $current_isr, ELR: $current_elr" >&2
   exit 1
 }
 printf '%s\n' "$line" > "$RUN_DIR/partition-line-precondition-isolated.txt"
+echo "Precondition isolated: ISR=$current_isr, ELR=$current_elr"
 
 # Now reduce ISR below min.insync.replicas. Kafka should add this removed follower to ELR.
 CURRENT_PHASE="elr-candidate-isolation"
+echo "Isolating ELR candidate $candidate (ISR should fall from 2 to 1; candidate must appear in ELR)."
 disconnect_broker "$candidate" "$CURRENT_PHASE"
 candidate_removed=0
 deadline=$((SECONDS+TIMEOUT))
@@ -230,13 +278,15 @@ while (( SECONDS < deadline )); do
     candidate_removed=1
     break
   fi
-  sleep 2
+  sleep 1
 done
 [[ "$candidate_removed" -eq 1 ]] || {
   echo "Candidate $candidate did not enter Elr when ISR fell below min.insync.replicas; refusing to claim ELR eligibility." >&2
+  echo "Current ISR: $current_isr, ELR: $current_elr" >&2
   exit 1
 }
 printf '%s\n' "$line" > "$RUN_DIR/partition-line-candidate-elr.txt"
+echo "Candidate entered ELR: ISR=$current_isr, ELR=$current_elr"
 jq -n --argjson precondition "$precondition" --argjson candidate "$candidate" \
   --argjson isr "$(jq -Rn --arg v "$current_isr" '$v|split(",")|map(select(length>0)|tonumber)')" \
   --argjson elr "$(jq -Rn --arg v "$current_elr" '$v|split(",")|map(select(length>0)|tonumber)')" \
@@ -246,9 +296,10 @@ jq -n --argjson precondition "$precondition" --argjson candidate "$candidate" \
 remaining_isr=()
 IFS=',' read -r -a isr_members <<< "$current_isr"
 for broker in "${isr_members[@]}"; do [[ -n "$broker" ]] && remaining_isr+=("$broker"); done
-[[ "${#remaining_isr[@]}" -eq 1 ]] || { echo "Expected exactly one ISR broker after ELR candidate isolation." >&2; exit 1; }
+[[ "${#remaining_isr[@]}" -eq 1 ]] || { echo "Expected exactly one ISR broker after ELR candidate isolation. ISR: $current_isr" >&2; exit 1; }
 for broker in "${remaining_isr[@]}"; do
   CURRENT_PHASE="isr-broker-$broker"
+  echo "Isolating final ISR broker $broker (ISR should become empty)."
   disconnect_broker "$broker" "$CURRENT_PHASE"
   snapshot "isr-broker-$broker-isolated" >/dev/null
 done
@@ -259,14 +310,20 @@ while (( SECONDS < deadline )); do
   line="$(describe_topic | partition_line)"
   current_isr="$(printf '%s\n' "$line" | field Isr:)"
   if [[ -z "$current_isr" ]]; then all_isr_down=1; break; fi
-  sleep 2
+  sleep 1
 done
-[[ "$all_isr_down" -eq 1 ]] || { echo "ISR members did not leave ISR after isolation." >&2; exit 1; }
+[[ "$all_isr_down" -eq 1 ]] || {
+  echo "ISR members did not leave ISR after isolation." >&2
+  echo "Current ISR: $current_isr" >&2
+  exit 1
+}
 printf '%s\n' "$line" > "$RUN_DIR/partition-state-all-isr-isolated.txt"
+echo "All ISR members isolated: ISR empty."
 snapshot "all-isr-isolated" >/dev/null
 quorum > "$RUN_DIR/controller-quorum-during-election.txt"
 
 CURRENT_PHASE="elr-candidate-isolation"
+echo "Reconnecting ELR candidate $candidate (should be elected leader from ELR)."
 reconnect_broker "$candidate"
 elected=0
 deadline=$((SECONDS+TIMEOUT))
@@ -275,13 +332,15 @@ while (( SECONDS < deadline )); do
   current_leader="$(printf '%s\n' "$line" | field Leader:)"
   snapshot "post-candidate-reconnect" >/dev/null
   if [[ "$current_leader" == "$candidate" ]]; then elected=1; break; fi
-  sleep 2
+  sleep 1
 done
 [[ "$elected" -eq 1 ]] || {
   echo "ELR candidate $candidate did not become leader after reconnect." >&2
+  echo "Current leader: ${current_leader:-none}, ISR: $(printf '%s\n' "$line" | field Isr:)" >&2
   exit 1
 }
 printf '%s\n' "$line" > "$RUN_DIR/partition-state-after-election.txt"
+echo "Candidate $candidate elected leader."
 jq -n --argjson candidate "$candidate" --argjson leader "$current_leader" \
   --arg state "$(cat "$RUN_DIR/partition-state-after-election.txt")" \
   '{candidateBrokerId:$candidate,electedLeaderId:$leader,elrElectionObserved:($candidate==$leader),partitionState:$state}' \
@@ -290,9 +349,11 @@ jq -n --argjson candidate "$candidate" --argjson leader "$current_leader" \
 # Restore all isolated ISR brokers, without restarting any broker container.
 for broker in "${remaining_isr[@]}"; do
   CURRENT_PHASE="isr-broker-$broker"
+  echo "Reconnecting ISR broker $broker."
   reconnect_broker "$broker"
 done
 CURRENT_PHASE="precondition-isolation"
+echo "Reconnecting precondition broker $precondition."
 reconnect_broker "$precondition"
 for broker in "${BROKERS[@]}"; do
   service="$(service_for "$broker")"
@@ -305,11 +366,17 @@ while (( SECONDS < deadline )); do
   line="$(describe_topic | partition_line)"
   final_isr="$(printf '%s\n' "$line" | field Isr:)"
   if [[ "$(tr ',' '\n' <<< "$final_isr" | sed '/^$/d' | wc -l)" -eq 3 ]]; then final_ok=1; break; fi
-  sleep 2
+  sleep 1
 done
-[[ "$final_ok" -eq 1 ]] || { echo "All three replicas did not rejoin ISR after recovery." >&2; exit 1; }
+[[ "$final_ok" -eq 1 ]] || {
+  echo "All three replicas did not rejoin ISR after recovery." >&2
+  echo "Current ISR: $final_isr" >&2
+  exit 1
+}
 printf '%s\n' "$line" > "$RUN_DIR/partition-state-after-replica-recovery.txt"
+echo "All replicas recovered: ISR=$final_isr"
 
+echo "Running independent ledger verification."
 java -jar "$JAR" verify --output-dir "$OUTPUT_DIR" --run-id "$RUN_ID" \
   --report "$REPORT" --evidence-bundle "$BUNDLE" --timeout-ms 120000 \
   > "$RUN_DIR/verifier.log"
@@ -317,7 +384,11 @@ jq -e --argjson count "$COUNT" '.status=="PASS" and .scanComplete==true \
   and .confirmedWrites==$count and .preservedWrites==$count and .missingConfirmedWrites==0 \
   and .payloadMismatches==0 and .locationMismatches==0 and .duplicateRecordIds==0 \
   and .unknownOutcomesFound==0 and .unresolvedIntentsFound==0 \
-  and .contradictoryProducerOutcomes==0' "$REPORT" >/dev/null
+  and .contradictoryProducerOutcomes==0' "$REPORT" >/dev/null || {
+  echo "Independent verification failed. Report:" >&2
+  cat "$REPORT" >&2
+  exit 1
+}
 
 jq -n --arg runId "$RUN_ID" --arg topic "$TOPIC" --argjson candidate "$candidate" \
   --argjson count "$COUNT" --slurpfile eligibility "$RUN_DIR/candidate-eligibility.json" \
