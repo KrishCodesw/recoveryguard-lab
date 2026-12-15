@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
+umask 077
 
 RUN_ID="${1:?RUN_ID required}"
 TOPIC="${2:?TOPIC required}"
@@ -70,6 +71,45 @@ quorum() {
   dc exec -T rg02-controller-1 /opt/kafka/bin/kafka-metadata-quorum.sh --bootstrap-controller rg02-controller-1:9093 describe --status
 }
 service_for() { case "$1" in 101|102|103|104|105|106) echo "rg02-broker-$1";; *) return 1;; esac; }
+container_running() {
+  local service="$1" cid
+  cid="$(dc ps -a -q "$service")"
+  [[ -n "$cid" ]] && [[ "$(docker inspect -f '{{.State.Running}}' "$cid")" == "true" ]]
+}
+require_broker_processes_running() {
+  local broker service
+  for broker in "${BROKERS[@]}"; do
+    service="$(service_for "$broker")"
+    container_running "$service" || {
+      echo "Broker process stopped during RG-05 network isolation: $service" >&2
+      return 1
+    }
+    dc exec -T "$service" timeout --signal=TERM 3s bash -c \
+      'exec 3<>/dev/tcp/127.0.0.1/19092' >/dev/null 2>&1 || {
+      echo "Broker INTERNAL listener stopped during RG-05 network isolation: $service" >&2
+      return 1
+    }
+  done
+}
+require_controller_quorum() {
+  local phase="$1" id service status
+  for id in 1 2 3; do
+    service="rg02-controller-$id"
+    container_running "$service" || {
+      echo "Controller process is not running during RG-05: $service" >&2
+      return 1
+    }
+    dc exec -T "$service" timeout --signal=TERM 3s bash -c \
+      'exec 3<>/dev/tcp/127.0.0.1/9093' >/dev/null 2>&1 || {
+      echo "Controller listener is not ready during RG-05: $service" >&2
+      return 1
+    }
+  done
+  status="$(quorum)"
+  printf '%s\n' "$status" > "$RUN_DIR/controller-quorum-$phase.txt"
+  grep -Eq 'LeaderId:[[:space:]]*[0-9]+' <<< "$status"
+  grep -Eq 'MaxFollowerLag:[[:space:]]*0([[:space:]]|$)' <<< "$status"
+}
 partition_line() { awk '/Partition: 0/ && /Leader:/ && /Replicas:/ && /Isr:/ {print; exit}'; }
 field() { awk -v key="$1" '{for(i=1;i<=NF;i++) if($i==key){v=$(i+1);if(v ~ /:$/) exit;gsub(/\[|\]/,"",v);print v;exit}}'; }
 snapshot() {
@@ -109,6 +149,15 @@ disconnect_broker() {
     --details "Disconnect broker from the Compose data network; container and broker volume remain running."
   docker network disconnect "$network" "$cid"
   DISCONNECTED+=("$broker")
+  container_running "$service" || {
+    echo "Broker container stopped after network isolation: $service" >&2
+    return 1
+  }
+  dc exec -T "$service" timeout --signal=TERM 3s bash -c \
+    'exec 3<>/dev/tcp/127.0.0.1/19092' >/dev/null 2>&1 || {
+    echo "Broker INTERNAL listener stopped after network isolation: $service" >&2
+    return 1
+  }
   FAILURE_IDS+=("$failure_id")
   FAILURE_ENDED+=(0)
   jq -cn --arg phase "$phase" --arg service "$service" --arg container "$cid" \
@@ -139,12 +188,13 @@ reconnect_broker() {
     '{brokerId:$broker,service:$service,action:"network-reconnect"}' >> "$RUN_DIR/network-recoveries.jsonl"
 }
 reconnect_all() {
-  local broker
+  local broker failed=0
   for broker in "${DISCONNECTED[@]}"; do
     [[ -n "$broker" ]] || continue
     if [[ "$broker" == "${candidate:-}" ]]; then CURRENT_PHASE="elr-candidate-isolation"; elif [[ "$broker" == "${precondition:-}" ]]; then CURRENT_PHASE="precondition-isolation"; else CURRENT_PHASE="isr-broker-$broker"; fi
-    reconnect_broker "$broker" || true
+    reconnect_broker "$broker" || failed=1
   done
+  return "$failed"
 }
 on_err() {
   local rc=$?
@@ -158,7 +208,10 @@ on_err() {
 cleanup() {
   local status=$?
   trap - EXIT ERR
-  reconnect_all
+  if ! reconnect_all; then
+    echo "RG-05 CLEANUP ERROR: one or more broker network endpoints could not be restored." >&2
+    status=1
+  fi
   exit "$status"
 }
 trap cleanup EXIT
@@ -172,7 +225,7 @@ mv "$OUTPUT_DIR/reports/$RUN_ID-create.json" "$RUN_DIR/run-create.json"
 jq -e --arg id "$RUN_ID" --arg topic "$TOPIC" '.runId==$id and .topic==$topic' "$RUN_DIR/manifest.json" >/dev/null
 
 echo "Checking controller quorum and all six broker endpoints."
-quorum > "$RUN_DIR/controller-quorum-before.txt"
+require_controller_quorum "before-fault"
 for broker in "${BROKERS[@]}"; do
   service="$(service_for "$broker")"
   echo "  Checking broker $broker ($service)..."
@@ -316,14 +369,22 @@ done
   echo "Current ISR: $current_isr" >&2
   exit 1
 }
+current_leader="$(printf '%s\n' "$line" | field Leader:)"
+[[ "$current_leader" == "-1" ]] || {
+  echo "Expected no partition leader while ISR is empty; found leader $current_leader." >&2
+  echo "Partition state: $line" >&2
+  exit 1
+}
 printf '%s\n' "$line" > "$RUN_DIR/partition-state-all-isr-isolated.txt"
-echo "All ISR members isolated: ISR empty."
+echo "All ISR members isolated: ISR empty and leader unavailable."
+require_broker_processes_running
+require_controller_quorum "all-isr-isolated"
 snapshot "all-isr-isolated" >/dev/null
-quorum > "$RUN_DIR/controller-quorum-during-election.txt"
 
 CURRENT_PHASE="elr-candidate-isolation"
 echo "Reconnecting ELR candidate $candidate (should be elected leader from ELR)."
 reconnect_broker "$candidate"
+require_controller_quorum "candidate-election"
 elected=0
 deadline=$((SECONDS+TIMEOUT))
 while (( SECONDS < deadline )); do
@@ -356,9 +417,10 @@ echo "Reconnecting precondition broker $precondition."
 reconnect_broker "$precondition"
 for broker in "${BROKERS[@]}"; do
   service="$(service_for "$broker")"
+  container_running "$service" || { echo "Broker container did not return: $service" >&2; exit 1; }
   dc exec -T "$service" /opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server "$service:19092" >/dev/null
 done
-quorum > "$RUN_DIR/controller-quorum-after.txt"
+require_controller_quorum "after-recovery"
 final_ok=0
 deadline=$((SECONDS+TIMEOUT))
 while (( SECONDS < deadline )); do
