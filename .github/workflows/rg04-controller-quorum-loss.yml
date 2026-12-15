@@ -44,9 +44,12 @@ jobs:
           cache-dependency-path: ground-truth/pom.xml
 
       - name: Prepare retained evidence directory
+        shell: bash
         run: |
-          mkdir -p "$RG04_OUTPUT"
-          chmod 0777 runs
+          set -euo pipefail
+          umask 077
+          mkdir -p runs "$RG04_OUTPUT"
+          chmod 0700 runs "$RG04_OUTPUT"
           {
             echo "workflow_run_id=$GITHUB_RUN_ID"
             echo "workflow_attempt=$GITHUB_RUN_ATTEMPT"
@@ -84,6 +87,61 @@ jobs:
             RG04_TIMEOUT_SECONDS=180 \
               bash scripts/rg-04-controller-quorum-loss.sh \
                 "$run_id" "$topic" "$RG04_OUTPUT"
+          done
+
+      - name: Verify all three RG-04 evidence bundles
+        shell: bash
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3; do
+            run_id="ci-rg04-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${attempt}"
+            run_dir="$RG04_OUTPUT/$run_id"
+            report="$RG04_OUTPUT/reports/$run_id-verification.json"
+            scenario="$run_dir/scenario.json"
+            test -s "$report"
+            test -s "$scenario"
+            test -s "$run_dir/evidence.sha256"
+            test -s "$run_dir/controller-quorum-two-of-three.txt"
+            test -s "$run_dir/controller-quorum-after.txt"
+            grep -Eq '^metadata_probe_exit=[1-9][0-9]*        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: rg04-evidence-${{ github.run_id }}-${{ github.run_attempt }}
+          path: runs/rg04-ci
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Show dedicated-controller logs on failure
+        if: failure()
+        shell: bash
+        run: |
+          for attempt in 1 2 3; do
+            run_id="ci-rg04-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${attempt}"
+            project="recoveryguard-rg04-${run_id}"
+            docker compose --project-name "$project" -f docker-compose.rg02.yml logs --no-color || true
+          done
+ "$run_dir/quorum-metadata-probe-status.txt"
+            jq -e '
+              (.status=="PASS" or .status=="INCONCLUSIVE")
+              and .scanComplete==true
+              and .confirmedWrites>0
+              and .preservedWrites==.confirmedWrites
+              and .missingConfirmedWrites==0
+              and .payloadMismatches==0
+              and .locationMismatches==0
+              and .duplicateRecordIds==0
+              and .contradictoryProducerOutcomes==0
+            ' "$report"
+            jq -e '
+              .scenarioId=="RG-04"
+              and .fault.majorityLost==true
+              and .topology.controllerAndBrokerRolesSeparated==true
+              and .topology.brokerNodesRunningDuringFault==true
+              and .topology.brokerListenerAvailableDuringFault==true
+              and (.independentVerification.status=="PASS" or .independentVerification.status=="INCONCLUSIVE")
+              and .independentVerification.scanComplete==true
+              and .independentVerification.missingConfirmedWrites==0
+            ' "$scenario"
           done
 
       - name: Preserve RG-04 manifests, ledgers, reports and logs
