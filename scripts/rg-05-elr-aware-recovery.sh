@@ -375,6 +375,7 @@ current_leader="$(printf '%s\n' "$line" | field Leader:)"
   echo "Partition state: $line" >&2
   exit 1
 }
+empty_isr_leader="$current_leader"
 printf '%s\n' "$line" > "$RUN_DIR/partition-state-all-isr-isolated.txt"
 echo "All ISR members isolated: ISR empty and leader unavailable."
 require_broker_processes_running
@@ -402,8 +403,12 @@ done
 printf '%s\n' "$line" > "$RUN_DIR/partition-state-after-election.txt"
 echo "Candidate $candidate elected leader."
 jq -n --argjson candidate "$candidate" --argjson leader "$current_leader" \
+  --arg emptyLeader "$empty_isr_leader" \
   --arg state "$(cat "$RUN_DIR/partition-state-after-election.txt")" \
-  '{candidateBrokerId:$candidate,electedLeaderId:$leader,elrElectionObserved:($candidate==$leader),partitionState:$state}' \
+  '{candidateBrokerId:$candidate,electedLeaderId:$leader,elrElectionObserved:($candidate==$leader),
+    leaderDuringEmptyIsr:$emptyLeader,emptyIsrLeaderUnavailable:($emptyLeader=="-1"),
+    brokerProcessesAndLocalListenersStayedRunning:true,controllerQuorumStayedHealthy:true,
+    partitionState:$state}' \
   > "$RUN_DIR/elr-election-result.json"
 
 # Restore all isolated ISR brokers, without restarting any broker container.
