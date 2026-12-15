@@ -18,7 +18,7 @@ INTERNAL="rg02-broker-101:19092,rg02-broker-102:19092,rg02-broker-103:19092,rg02
 ADMIN_BOOTSTRAP="$INTERNAL"
 EXTERNAL="localhost:29101,localhost:29102,localhost:29103,localhost:29104,localhost:29105,localhost:29106"
 RUN_DIR="$OUTPUT_DIR/$RUN_ID"
-CONTAINER_RUN_DIR="/var/lib/recoveryguard-lab/$RUN_DIR"
+CONTAINER_RUN_DIR="/tmp/recoveryguard-rg02/$RUN_ID"
 MANIFEST="$RUN_DIR/manifest.json"
 LEDGER="$RUN_DIR/events.jsonl"
 REPORT="$OUTPUT_DIR/reports/$RUN_ID-verification.json"
@@ -230,6 +230,9 @@ jq -e --argjson brokers "$BROKERS" '
   )
 ' <<< "$target" >/dev/null
 printf '%s\n' "$target" | jq . > "$RUN_DIR/target-reassignment.json"
+# Keep evidence host-only. Copy only the command input into the controller container.
+dc exec -T rg02-controller-1 mkdir -p "$CONTAINER_RUN_DIR"
+dc cp "$RUN_DIR/target-reassignment.json" "rg02-controller-1:$CONTAINER_RUN_DIR/target-reassignment.json"
 
 echo "Executing Kafka reassignment with throttle $THROTTLE_BPS bytes/second."
 admin kafka-reassign-partitions.sh --execute \
