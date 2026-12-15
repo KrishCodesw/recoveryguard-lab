@@ -199,15 +199,16 @@ wait_for_metadata_commit() {
 restore_controllers_safely() {
   local probe_topic="rg04-recovery-probe-$RUN_ID"
   mkdir -p "$RUN_DIR"
-  echo "Restoring controller 2 first to form a two-of-three majority."
+  echo "Restoring controller 2 first."
   if ! container_running rg02-controller-2; then
     dc start rg02-controller-2 >> "$RUN_DIR/controller-restore-staged.log"
   fi
   wait_for_controller_listener rg02-controller-2
-  wait_for_metadata_commit "$probe_topic" "$RUN_DIR/controller-majority-probe.log"
-  quorum_status > "$RUN_DIR/controller-quorum-two-of-three.txt"
-  echo "Two-controller quorum accepted a metadata write. Restoring controller 3."
   if ! container_running rg02-controller-3; then
+    echo "Controller 3 is still stopped. Proving the two-voter quorum before restoring it."
+    wait_for_metadata_commit "$probe_topic" "$RUN_DIR/controller-majority-probe.log"
+    quorum_status > "$RUN_DIR/controller-quorum-two-of-three.txt"
+    echo "Two-controller quorum accepted a metadata write. Restoring controller 3."
     dc start rg02-controller-3 >> "$RUN_DIR/controller-restore-staged.log"
   fi
   wait_for_controllers
