@@ -89,6 +89,48 @@ jobs:
                 "$run_id" "$topic" "$RG04_OUTPUT"
           done
 
+      - name: Verify all three RG-04 evidence bundles
+        shell: bash
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3; do
+            run_id="ci-rg04-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${attempt}"
+            run_dir="$RG04_OUTPUT/$run_id"
+            report="$RG04_OUTPUT/reports/$run_id-verification.json"
+            scenario="$run_dir/scenario.json"
+            test -s "$report"
+            test -s "$scenario"
+            test -s "$run_dir/evidence.sha256"
+            test -s "$run_dir/controller-quorum-two-of-three.txt"
+            test -s "$run_dir/controller-quorum-after.txt"
+            test -s "$run_dir/topic-list-after-quorum.txt"
+            grep -Fxq 'metadata_probe_topic_absent=true' "$run_dir/quorum-metadata-probe-result.txt"
+            jq -e '
+              (.status=="PASS" or .status=="INCONCLUSIVE")
+              and .scanComplete==true
+              and .confirmedWrites>0
+              and .preservedWrites==.confirmedWrites
+              and .missingConfirmedWrites==0
+              and .payloadMismatches==0
+              and .locationMismatches==0
+              and .duplicateRecordIds==0
+              and .contradictoryProducerOutcomes==0
+            ' "$report"
+            jq -e '
+              .metadataProbe.outageMutationExitCode > 0
+              and .metadataProbe.recoveryMetadataCommitProven==true
+              and .metadataProbe.failedProbeTopicAbsentAfterRecovery==true
+              and .scenarioId=="RG-04"
+              and .fault.majorityLost==true
+              and .topology.controllerAndBrokerRolesSeparated==true
+              and .topology.brokerNodesRunningDuringFault==true
+              and .topology.brokerListenerAvailableDuringFault==true
+              and (.independentVerification.status=="PASS" or .independentVerification.status=="INCONCLUSIVE")
+              and .independentVerification.scanComplete==true
+              and .independentVerification.missingConfirmedWrites==0
+            ' "$scenario"
+          done
+
       - name: Preserve RG-04 manifests, ledgers, reports and logs
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
