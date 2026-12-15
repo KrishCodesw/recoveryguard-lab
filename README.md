@@ -19,6 +19,29 @@ Each experiment produces:
 
 The Lab is designed so that every claim is backed by independent evidence. Unknown producer outcomes remain unknown — they are never converted into acknowledgements or rejections.
 
+## Evidence flow
+
+```
+Docker Compose Kafka 4.4.0 KRaft
+             |
+             | Ground-truth producer workload
+             v
+Durable acknowledgement ledger (SHA-256 hash chain)
+             ^
+             |
+Controlled failure injection (broker, controller, proxy, reassignment)
+             |
+             v
+Record verifier (manual partition assignment, no consumer group, no offset commit)
+             |
+             | Independent verdict
+             v
+PASS / INTEGRITY_FAILURE / INCONCLUSIVE / INCOMPLETE
+             |
+             v
+Product integration comparison
+```
+
 ## Lab responsibilities
 
 - Provide a repeatable Kafka test topology
@@ -28,21 +51,6 @@ The Lab is designed so that every claim is backed by independent evidence. Unkno
 - Verify confirmed writes after recovery
 - Preserve experiment reports and logs outside the product repository
 - Provide independent results for product integration tests
-
-## Architecture
-
-```mermaid
-flowchart TD
-    C[Docker Compose Kafka 4.4.0 KRaft] --> W[Ground-truth producer workload]
-    W --> L[Durable acknowledgement ledger]
-    F[Controlled failure injection] --> C
-    F --> L
-    L --> V[Record verifier: manual partition assignment, no consumer group, no offset commit]
-    V --> X[Independent verdict: PASS / INTEGRITY_FAILURE / INCONCLUSIVE / INCOMPLETE]
-    X --> B[Product integration comparison]
-```
-
-The Lab boundary with the Product is strict: Lab must not import Product implementation classes, and Product must not import or depend on Lab code, images, packages, or build artifacts.
 
 ## Test cluster
 
