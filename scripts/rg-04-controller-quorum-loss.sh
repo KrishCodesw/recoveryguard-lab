@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
+umask 077
 
 # Run from the repository root.
 # Usage: scripts/rg-04-controller-quorum-loss.sh <run-id> <topic> <output-dir>
@@ -166,7 +167,51 @@ wait_for_quorum() {
   done
   return 1
 }
-
+wait_for_controller_listener() {
+  local service="$1" deadline=$((SECONDS+TIMEOUT_SECONDS))
+  while (( SECONDS < deadline )); do
+    if container_running "$service" &&
+       dc exec -T "$service" timeout --signal=TERM 3s bash -c \
+         'exec 3<>/dev/tcp/127.0.0.1/9093' >/dev/null 2>&1; then
+      return 0
+    fi
+    sleep 2
+  done
+  echo "Controller listener did not recover: $service" >&2
+  return 1
+}
+wait_for_metadata_commit() {
+  local topic="$1" log="$2" deadline=$((SECONDS+TIMEOUT_SECONDS))
+  while (( SECONDS < deadline )); do
+    if timeout --signal=TERM 15s docker compose --project-name "$PROJECT" \
+      -f docker-compose.rg02.yml exec -T rg02-broker-101 \
+      /opt/kafka/bin/kafka-topics.sh --bootstrap-server rg02-broker-101:19092 \
+      --create --if-not-exists --topic "$topic" --partitions 1 \
+      --replication-factor 3 >> "$log" 2>&1; then
+      return 0
+    fi
+    sleep 2
+  done
+  echo "A metadata write did not succeed after controller majority recovery: $topic" >&2
+  return 1
+}
+restore_controllers_safely() {
+  local probe_topic="rg04-recovery-probe-$RUN_ID"
+  mkdir -p "$RUN_DIR"
+  echo "Restoring controller 2 first to form a two-of-three majority."
+  if ! container_running rg02-controller-2; then
+    dc start rg02-controller-2 >> "$RUN_DIR/controller-restore-staged.log"
+  fi
+  wait_for_controller_listener rg02-controller-2
+  wait_for_metadata_commit "$probe_topic" "$RUN_DIR/controller-majority-probe.log"
+  quorum_status > "$RUN_DIR/controller-quorum-two-of-three.txt"
+  echo "Two-controller quorum accepted a metadata write. Restoring controller 3."
+  if ! container_running rg02-controller-3; then
+    dc start rg02-controller-3 >> "$RUN_DIR/controller-restore-staged.log"
+  fi
+  wait_for_controllers
+  wait_for_quorum
+}
 confirmed_count() {
   # The producer appends JSONL while this function reads it. Ignore the
   # final unterminated line so jq never parses a record mid-write.
@@ -202,9 +247,9 @@ cleanup() {
   if [[ "$COMPOSE_STARTED" -eq 1 ]]; then
     if [[ -d "$RUN_DIR" && ! -f "$RUN_DIR/compose-logs-final.log" ]]; then dc logs --no-color > "$RUN_DIR/compose-logs-final.log" 2>&1 || true; fi
     if [[ -d "$RUN_DIR" && ! -f "$RUN_DIR/container-state-on-exit.txt" ]]; then container_state_snapshot > "$RUN_DIR/container-state-on-exit.txt" 2>&1 || true; fi
-    # Restore every controller before attempting destructive Compose cleanup.
-    dc start "${CONTROLLERS[@]}" >/dev/null 2>&1 || true
-    if wait_for_quorum && healthy_brokers; then
+    # Restore controllers in stages so a second metadata leader transition
+    # cannot race the restart of both offline voters.
+    if restore_controllers_safely && healthy_brokers; then
       dc down --volumes --remove-orphans >/dev/null 2>&1 || true
     else
       echo "SAFE-CLEANUP WARNING: quorum or broker health was not confirmed; topology left running." >&2
@@ -296,7 +341,7 @@ ground_truth failure-start --failure-id "$failure_id" --target "rg02-controller-
 FAILURE_STARTED=1
 outage_confirmed_before="$(confirmed_count)"
 ledger_lines_before="$(wc -l < "$LEDGER")"
-dc kill "${FAILED_CONTROLLERS[@]}" > "$RUN_DIR/controller-stop.log"
+dc stop --timeout 30 "${FAILED_CONTROLLERS[@]}" > "$RUN_DIR/controller-stop.log"
 failure_stopped="$(record_clock controller-majority-stopped)"
 printf '%s\n' "$failure_start" > "$RUN_DIR/fault-start-utc.txt"
 printf '%s\n' "$failure_stopped" > "$RUN_DIR/fault-majority-stopped-utc.txt"
@@ -346,14 +391,13 @@ done
 broker_listener_preflight
 for service in "${BROKERS[@]}"; do container_running "$service"; done
 
-echo "Restoring the two controller-only nodes."
-dc start "${FAILED_CONTROLLERS[@]}" > "$RUN_DIR/controller-restore.log"
-container_state_snapshot > "$RUN_DIR/container-state-after-start.txt" 2>&1 || true
-wait_for_controllers || {
+echo "Restoring the two controller-only nodes in a staged sequence."
+restore_controllers_safely || {
   container_state_snapshot > "$RUN_DIR/container-state-restore-timeout.txt" 2>&1 || true
-  echo "Controller containers or controller listeners did not recover within $TIMEOUT_SECONDS seconds." >&2
+  echo "Controller quorum did not recover through staged controller restart." >&2
   exit 1
 }
+container_state_snapshot > "$RUN_DIR/container-state-after-start.txt" 2>&1 || true
 quorum_restored="$(wait_for_quorum)" || {
   echo "Controller quorum did not recover within $TIMEOUT_SECONDS seconds." >&2
   exit 1
