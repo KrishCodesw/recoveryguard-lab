@@ -139,12 +139,12 @@ Sequence:
 1. Select two followers. Record one as the precondition follower and the other as the ELR candidate.
 2. Isolate the precondition follower at the network layer. Keep its container and broker log volume running. Wait for ISR=2. Confirm the candidate remains in ISR and ELR is empty.
 3. Isolate the intended ELR candidate. Wait for ISR=1. Confirm the candidate is absent from ISR and present in ELR.
-4. Isolate the final ISR member. Wait for ISR=0. Confirm the three-controller KRaft quorum remains healthy.
+4. Isolate the final ISR member. Wait for ISR=0 and leader=-1. Confirm all six broker containers and their local INTERNAL listeners remain active. Confirm the three-controller KRaft quorum remains healthy.
 5. Reconnect only the ELR candidate. Observe and record whether Kafka elects it as leader from ELR.
 6. Reconnect the remaining brokers. Wait for ISR=3.
 7. Verify the complete confirmed-write ledger independently. Record any unknown producer outcomes as unknown.
 
-A valid ELR result requires evidence that the candidate appeared in ELR before election and became leader while ISR was empty. A leader change without this evidence is not an ELR proof. The first failed attempt did not satisfy step 3 because it isolated the candidate before the ISR fell below min ISR.
+A valid ELR result requires evidence that the candidate appeared in ELR before election, ISR reached zero with leader=-1, and the candidate became leader after only its network endpoint was restored. A leader change without this evidence is not an ELR proof. The runner also checks that all broker processes and their local INTERNAL listeners remain active during network isolation. The first failed attempt did not satisfy step 3 because it isolated the candidate before the ISR fell below min ISR.
  
 ### Candidate B — continue writes while one follower is unavailable
 
