@@ -203,16 +203,25 @@ restore_controllers_safely() {
   if ! container_running rg02-controller-2; then
     dc start rg02-controller-2 >> "$RUN_DIR/controller-restore-staged.log"
   fi
-  wait_for_controller_listener rg02-controller-2
+  wait_for_controller_listener rg02-controller-2 || {
+    echo "Controller 2 listener did not recover; controller 3 will remain stopped." >&2
+    return 1
+  }
   if ! container_running rg02-controller-3; then
     echo "Controller 3 is still stopped. Proving the two-voter quorum before restoring it."
-    wait_for_metadata_commit "$probe_topic" "$RUN_DIR/controller-majority-probe.log"
-    quorum_status > "$RUN_DIR/controller-quorum-two-of-three.txt"
+    wait_for_metadata_commit "$probe_topic" "$RUN_DIR/controller-majority-probe.log" || {
+      echo "Two-voter metadata write failed; controller 3 will remain stopped." >&2
+      return 1
+    }
+    quorum_status > "$RUN_DIR/controller-quorum-two-of-three.txt" || {
+      echo "Could not record the two-voter quorum state; controller 3 will remain stopped." >&2
+      return 1
+    }
     echo "Two-controller quorum accepted a metadata write. Restoring controller 3."
-    dc start rg02-controller-3 >> "$RUN_DIR/controller-restore-staged.log"
+    dc start rg02-controller-3 >> "$RUN_DIR/controller-restore-staged.log" || return 1
   fi
-  wait_for_controllers
-  wait_for_quorum
+  wait_for_controllers || return 1
+  wait_for_quorum || return 1
 }
 confirmed_count() {
   # The producer appends JSONL while this function reads it. Ignore the
