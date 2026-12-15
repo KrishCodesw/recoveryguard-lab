@@ -336,7 +336,7 @@ done
 failure_id="rg04-$RUN_ID-controller-majority"
 failure_start="$(record_clock controller-majority-stop-start)"
 ground_truth failure-start --failure-id "$failure_id" --target "rg02-controller-2,rg02-controller-3" \
-  --action "docker-compose-kill-controller-only" \
+  --action "docker-compose-stop-controller-only" \
   --details "Stop two dedicated controller-only nodes. Six broker-only nodes remain running."
 FAILURE_STARTED=1
 outage_confirmed_before="$(confirmed_count)"
