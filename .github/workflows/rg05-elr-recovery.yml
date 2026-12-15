@@ -14,7 +14,7 @@ permissions:
 
 concurrency:
   group: rg05-elr-recovery-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   elr-recovery:
@@ -88,7 +88,16 @@ jobs:
             report="$RG05_OUTPUT/reports/$run_id-verification.json"
             scenario="$RG05_OUTPUT/$run_id/scenario.json"
             jq -e '.status=="PASS" and .scanComplete==true and .missingConfirmedWrites==0' "$report"
-            jq -e '.scenarioId=="RG-05" and .candidate.candidateObservedInElr==true and .election.elrElectionObserved==true and .independentVerification.status=="PASS"' "$scenario"
+            jq -e '
+              .scenarioId=="RG-05"
+              and .candidate.candidateObservedInElr==true
+              and .election.elrElectionObserved==true
+              and .election.emptyIsrLeaderUnavailable==true
+              and .election.leaderDuringEmptyIsr=="-1"
+              and .election.brokerProcessesAndLocalListenersStayedRunning==true
+              and .election.controllerQuorumStayedHealthy==true
+              and .independentVerification.status=="PASS"
+            ' "$scenario"
             test -s "$RG05_OUTPUT/$run_id/evidence.sha256"
           done
 
