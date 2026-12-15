@@ -171,7 +171,10 @@ reconnect_broker() {
   cid="${BROKER_CID[$broker]:-}"
   network="${BROKER_NETWORK[$broker]:-}"
   if [[ -z "$cid" || -z "$network" ]]; then IFS='|' read -r cid network <<< "$(container_network "$service")"; fi
-  docker network connect --alias "$service" "$network" "$cid"
+  docker network connect --alias "$service" "$network" "$cid" || {
+    echo "Failed to reconnect broker network endpoint: $service ($cid) to $network" >&2
+    return 1
+  }
   for i in "${!DISCONNECTED[@]}"; do
     if [[ "${DISCONNECTED[$i]}" == "$broker" ]]; then unset 'DISCONNECTED[i]'; fi
   done
@@ -370,12 +373,12 @@ done
   exit 1
 }
 current_leader="$(printf '%s\n' "$line" | field Leader:)"
-[[ "$current_leader" == "-1" ]] || {
+[[ "$current_leader" == "-1" || "$current_leader" == "none" ]] || {
   echo "Expected no partition leader while ISR is empty; found leader $current_leader." >&2
   echo "Partition state: $line" >&2
   exit 1
 }
-empty_isr_leader="$current_leader"
+empty_isr_leader="-1"
 printf '%s\n' "$line" > "$RUN_DIR/partition-state-all-isr-isolated.txt"
 echo "All ISR members isolated: ISR empty and leader unavailable."
 require_broker_processes_running
