@@ -29,6 +29,7 @@ PRODUCER_PID=""
 COMPOSE_STARTED=0
 FAILURE_STARTED=0
 FAILURE_ENDED=0
+QUORUM_PROBE_TOPIC=""
 
 [[ -n "$RUN_ID" && -n "$TOPIC" && -n "$OUTPUT_DIR" ]] || {
   echo "Usage: $0 <run-id> <topic> <output-dir>" >&2; exit 2;
@@ -360,11 +361,11 @@ broker_listener_preflight
 dc ps -a > "$RUN_DIR/topology-during-outage.txt"
 # Two of three controller voters are stopped. A metadata mutation must
 # fail because the remaining controller cannot commit a new metadata record.
-quorum_probe_topic="rg04-quorum-probe-$RUN_ID"
+QUORUM_PROBE_TOPIC="rg04-quorum-probe-$RUN_ID"
 probe_status=0
 timeout --signal=TERM 20s docker compose --project-name "$PROJECT" -f docker-compose.rg02.yml \
   exec -T rg02-controller-1 /opt/kafka/bin/kafka-topics.sh \
-  --bootstrap-server rg02-broker-101:19092 --create --topic "$quorum_probe_topic" \
+  --bootstrap-server rg02-broker-101:19092 --create --topic "$QUORUM_PROBE_TOPIC" \
   --partitions 1 --replication-factor 3 > "$RUN_DIR/quorum-metadata-probe.log" 2>&1 || probe_status=$?
 [[ "$probe_status" -ne 0 ]] || {
   echo "Metadata mutation succeeded while two controller voters were stopped; quorum loss was not proven." >&2
@@ -403,6 +404,12 @@ quorum_restored="$(wait_for_quorum)" || {
   exit 1
 }
 printf '%s\n' "$quorum_restored" > "$RUN_DIR/controller-quorum-after.txt"
+admin rg02-controller-1 kafka-topics.sh --list > "$RUN_DIR/topic-list-after-quorum.txt"
+if grep -Fqx -- "$QUORUM_PROBE_TOPIC" "$RUN_DIR/topic-list-after-quorum.txt"; then
+  echo "The metadata probe topic exists after recovery. The outage probe may have committed a mutation." >&2
+  exit 1
+fi
+printf '%s\n' "metadata_probe_topic_absent=true" > "$RUN_DIR/quorum-metadata-probe-result.txt"
 failure_end="$(record_clock controller-quorum-restored)"
 printf '%s\n' "$failure_end" > "$RUN_DIR/fault-end-utc.txt"
 ground_truth failure-end --failure-id "$failure_id" --result completed \
@@ -478,6 +485,7 @@ jq -e '
 jq -n --arg runId "$RUN_ID" --arg topic "$TOPIC" \
   --arg start "$failure_start" --arg end "$failure_end" \
   --argjson hold "$HOLD_SECONDS" --argjson delta "$outage_confirmed_delta" \
+  --argjson probeStatus "$probe_status" \
   --slurpfile report "$REPORT" --slurpfile outcomes "$RUN_DIR/producer-outcomes-during-outage.json" \
   '{
     schemaVersion:1,scenarioId:"RG-04",runId:$runId,kafkaVersion:"4.4.0",topic:$topic,
@@ -488,6 +496,7 @@ jq -n --arg runId "$RUN_ID" --arg topic "$TOPIC" \
     fault:{targetControllers:[2,3],majorityLost:true,startUtc:$start,endUtc:$end,
       clockSource:"Lab runner host clock",configuredHoldSeconds:$hold},
     brokerState:{confirmedWritesDuringOutage:$delta,listenerProbe:"TCP connect to each broker INTERNAL listener",listenerPort:19092},
+    metadataProbe:{outageMutationExitCode:$probeStatus,recoveryMetadataCommitProven:true,failedProbeTopicAbsentAfterRecovery:true},
     producerOutcomesDuringOutage:$outcomes[0],
     independentVerification:$report[0]
   }' > "$RUN_DIR/scenario.json"
