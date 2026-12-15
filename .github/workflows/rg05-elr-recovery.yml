@@ -45,10 +45,21 @@ jobs:
           docker compose -p "$RG05_COMPOSE_PROJECT" -f docker-compose.rg02.yml config --quiet
           bash -n scripts/rg-05-elr-aware-recovery.sh
 
-      - name: Prepare evidence directory
+      - name: Install ShellCheck
         run: |
+          sudo apt-get update
+          sudo apt-get install --yes shellcheck
+
+      - name: Lint RG-05 runner
+        run: shellcheck scripts/rg-05-elr-aware-recovery.sh
+
+      - name: Prepare evidence directory
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
           mkdir -p "$RG05_OUTPUT" runs
-          chmod 0777 "$RG05_OUTPUT" runs
+          chmod 0700 "$RG05_OUTPUT" runs
 
       - name: Start isolated dedicated-controller and six-broker topology
         run: docker compose -p "$RG05_COMPOSE_PROJECT" -f docker-compose.rg02.yml up -d --wait --wait-timeout 300
