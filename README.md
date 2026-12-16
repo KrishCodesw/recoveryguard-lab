@@ -1,6 +1,7 @@
 # RecoveryGuard Lab
 
-**Independent Kafka recovery test and experiment environment**
+**Independent Kafka recovery test and experiment environment**  
+**Last reviewed:** 2026-12-16
 
 RecoveryGuard Lab is the controlled engineering environment used to test Kafka recovery behaviour and to validate RecoveryGuard evidence against an independent source of truth.
 
