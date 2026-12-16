@@ -1,5 +1,7 @@
 # RG-05 ELR feasibility spike
 
+**Last reviewed:** 2026-12-16  
+
 **Decision: ACCEPTED for the defined controlled network-isolation scenario.**  
 **Review and validation:** Kafka 4.4.0 ELR preflight passed. The corrected runner passed three isolated recovery repetitions in [CI run 49649246386](https://github.com/KrishCodesw/recoveryguard-lab/actions/runs/49649246386). All three evidence bundles passed workflow checks. Retained artifact: `rg05-elr-recovery-evidence` (artifact ID `16933106146`).  
 **Scope:** Live Kafka preflight, per-broker storage correction, ELR-aware network-fault runner, and three-repetition workflow. No Product or verdict changes.
