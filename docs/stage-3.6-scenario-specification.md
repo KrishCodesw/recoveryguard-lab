@@ -2,6 +2,7 @@
 
 **Status:** Active experiment specification; execution status recorded in Section 11  
 **Date:** 2026-11-27  
+**Last reviewed:** 2026-12-16  
 **Scope:** Task 3.6.1 only. This document defines the experiments. It does not implement failure injection or change RecoveryGuard product behavior.
 
 ## 1. Objective
@@ -401,7 +402,7 @@ During the outage, broker liveness is checked through process state and TCP list
 
 ## RG-05 — ELR-aware leader recovery after multiple failures
 
-<escape>**Status: ACCEPTED — three isolated recovery repetitions passed in [CI run 49649246526](https://github.com/KrishCodesw/recoveryguard-lab/actions/runs/49649246526).** Retained evidence: `rg04-evidence-49649246526-1` (artifact ID `16933112068`).</escape>
+**Status: ACCEPTED — three isolated recovery repetitions passed in [CI run 49649246386](https://github.com/KrishCodesw/recoveryguard-lab/actions/runs/49649246386).** Retained evidence: `rg05-elr-recovery-evidence` (artifact ID `16933106146`).
 
 The live Kafka 4.4.0 preflight passed. It confirmed finalized ELR feature level 1, exposed the partition `Elr` and `LastKnownElr` fields, and independently verified 100/100 baseline writes. The first recovery attempt ([run 48965581657](https://github.com/KrishCodesw/recoveryguard-lab/actions/runs/48965581657)) failed in its first repetition. The runner isolated the intended candidate while ISR still had two members. Since `min.insync.replicas=2`, that transition did not add the candidate to ELR.
 
