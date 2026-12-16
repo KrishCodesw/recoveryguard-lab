@@ -69,6 +69,15 @@ jobs:
           bash -n scripts/rg-04-controller-quorum-loss.sh
           shellcheck scripts/rg-04-controller-quorum-loss.sh
 
+      - name: Reject invalid topology-preservation settings
+        shell: bash
+        run: |
+          set -euo pipefail
+          status=0
+          RG04_KEEP_TOPOLOGY=invalid \
+            bash scripts/rg-04-controller-quorum-loss.sh invalid-run invalid-topic runs/invalid-output || status=$?
+          test "$status" -eq 2
+
       - name: Build and test independent ground-truth recorder
         run: mvn --batch-mode --no-transfer-progress -f ground-truth/pom.xml clean verify
 
