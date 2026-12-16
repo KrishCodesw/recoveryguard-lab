@@ -48,20 +48,45 @@ The product Observer is an external test participant. It is not a Lab dependency
 
 ## 3. Kafka topology
 
-The current Compose environment runs three Apache Kafka 4.4.0 nodes. Each node has both broker and controller roles. All three nodes take part in the KRaft controller quorum.
+The Lab has two main local Compose profiles. They use Apache Kafka 4.4.0.
 
-| Property | Current value |
+### Three-node combined profile
+
+The default Compose environment runs three nodes. Each node has both broker and controller roles. All three nodes take part in the KRaft controller quorum.
+
+| Property | Value |
 |---|---|
 | Kafka image | `apache/kafka:4.4.0` |
-| Node count | 3 |
-| Process roles | broker, controller |
+| Nodes | 3 |
+| Process roles | broker and controller on all nodes |
 | Controller quorum | 3 voters |
 | Default replication factor | 3 |
 | Minimum in-sync replicas | 2 |
-| Host listeners | PLAINTEXT |
+| Host listeners | PLAINTEXT; published ports are not explicitly loopback-bound |
 | Broker log directory | Temporary filesystem |
 
-This is a disposable development topology. It is not a production reference architecture. It does not model separate controller nodes, rack-aware placement, persistent storage, TLS, or Strimzi operation.
+This profile supports the combined-node scenarios. It is not a production reference architecture.
+
+### Dedicated-controller and six-broker profile
+
+`docker-compose.rg02.yml` runs three controller-only nodes and six broker-only nodes. It separates controller quorum faults from broker faults. RG-02, RG-04, and RG-05 use this profile.
+
+| Property | Value |
+|---|---|
+| Controllers | 3 controller-only nodes |
+| Brokers | 6 broker-only nodes |
+| Controller quorum | 3 voters |
+| Default replication factor | 3 |
+| Minimum in-sync replicas | 2 |
+| RG-04 fault | Stop two controller-only nodes; keep all brokers healthy |
+| RG-05 fault | Network-isolate replicas; keep broker processes running |
+| Host listeners | PLAINTEXT, bound to loopback |
+
+RG-04 is accepted for this local dedicated-controller experiment. It does not prove separate physical hosts or availability zones.
+
+RG-05 is accepted for the controlled network-isolation experiment. It does not prove broker-process, host, or storage failure.
+
+Neither profile models a production security setup, real rack/AZ failure domains, or Strimzi/Kubernetes operation.
 
 ## 4. Ground-truth subsystem
 

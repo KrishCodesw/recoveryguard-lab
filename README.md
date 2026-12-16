@@ -1,6 +1,7 @@
 # RecoveryGuard Lab
 
-**Independent Kafka recovery test and experiment environment**
+**Independent Kafka recovery test and experiment environment**  
+**Last reviewed:** 2026-12-16
 
 RecoveryGuard Lab is the controlled engineering environment used to test Kafka recovery behaviour and to validate RecoveryGuard evidence against an independent source of truth.
 
@@ -68,7 +69,7 @@ The Compose file starts three Apache Kafka 4.4.0 nodes. Each node has both broke
 | Broker log storage | Temporary filesystem |
 | Fault proxy | Toxiproxy 2.12.0; isolated client path |
 
-This topology is for local development and controlled experiments. It is **not** a production deployment template. Plaintext listeners must not be exposed to untrusted networks or used with production data.
+This topology is for local development and controlled experiments. It is **not** a production deployment template. Plaintext listeners must not be exposed to untrusted networks or used with production data. The default profile publishes Kafka host ports 29092, 39092, and 49092, plus Toxiproxy fault ports 8666, 8667, and 8668, without an explicit loopback host binding. Do not run this profile on a host or network that untrusted users can reach. The Toxiproxy control API port 8474 is loopback-bound. The dedicated-controller profile uses loopback-bound Kafka host ports.
 
 ### Host endpoints
 
@@ -256,7 +257,7 @@ java -jar ground-truth/target/ground-truth-0.1.0-SNAPSHOT.jar verify \
 
 **Topology:** 3 controller-only nodes + 6 broker-only nodes (`docker-compose.rg02.yml`).
 
-**Status:** OPEN — implementation and three-run workflow exist, but no accepted three-run result is recorded.
+**Status:** ACCEPTED — three isolated repetitions passed. The workflow verified all three evidence bundles and retained run manifests, ledgers, reports, and logs. [CI run 49649246526](https://github.com/KrishCodesw/recoveryguard-lab/actions/runs/49649246526); artifact `rg04-evidence-49649246526-1` (ID `16933112068`).
 
 ### RG-05 — ELR-aware recovery
 
@@ -264,7 +265,7 @@ java -jar ground-truth/target/ground-truth-0.1.0-SNAPSHOT.jar verify \
 
 **Topology:** 3 controller-only nodes + 6 broker-only nodes (`docker-compose.rg02.yml`); network isolation only.
 
-**Status:** OPEN — Kafka 4.4.0 ELR preflight passed (finalized ELR level 1, 100/100 baseline writes verified). The runner now checks controller quorum, broker process liveness, and candidate election. Three-run acceptance is pending.
+**Status:** ACCEPTED — three isolated repetitions passed. The workflow verified ELR candidate eligibility, election after ISR reached zero, replica recovery to ISR=3, and independent ledger verification. [CI run 49649246386](https://github.com/KrishCodesw/recoveryguard-lab/actions/runs/49649246386); artifact `rg05-elr-recovery-evidence` (ID `16933106146`).
 
 ### RG-06 — Producer acknowledgement uncertainty
 
