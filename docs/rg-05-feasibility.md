@@ -122,7 +122,7 @@ The runner records partition state before, during, and after each transition; co
 
 ## 5. Failure sequences assessed
 
-The first recovery attempt ran in [CI run 48965581657](https://github.com/KrishCodesw/recoveryguard-lab/actions/runs/48965581657). It failed in repetition 1 because broker 101 left the ISR but did not enter ELR. The preflight had passed, but the runner's fault order did not cross the min-ISR threshold. The corrected sequence is now implemented as described in Section 4. A new three-repetition run must validate it.
+The first recovery attempt ran in [CI run 48965581657](https://github.com/KrishCodesw/recoveryguard-lab/actions/runs/48965581657). It failed in repetition 1 because broker 101 left the ISR but did not enter ELR. The preflight had passed, but the runner's fault order did not cross the min-ISR threshold. The corrected sequence is now implemented as described in Section 4. The corrected sequence passed three isolated repetitions in CI run [49649246386](https://github.com/KrishCodesw/recoveryguard-lab/actions/runs/49649246386). The workflow verified candidate eligibility, election, replica recovery, and independent ledger evidence.
 
 ### Candidate A — stage ISR reduction, then isolate an ELR candidate
 
