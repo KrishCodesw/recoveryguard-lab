@@ -1,7 +1,7 @@
 # RG-05 ELR feasibility spike
 
-**Decision: FEASIBLE for controlled network-isolation testing; three-run recovery acceptance is pending.**  
-**Review and validation:** Repository/API review, a successful live Kafka 4.4.0 preflight, and one failed recovery attempt. The first recovery attempt exposed an incorrect ELR setup sequence. The runner now stages a first follower outage before it isolates the intended ELR candidate. Three-run recovery acceptance is still pending.  
+**Decision: ACCEPTED for the defined controlled network-isolation scenario.**  
+**Review and validation:** Kafka 4.4.0 ELR preflight passed. The corrected runner passed three isolated recovery repetitions in [CI run 49649246386](https://github.com/KrishCodesw/recoveryguard-lab/actions/runs/49649246386). All three evidence bundles passed workflow checks. Retained artifact: `rg05-elr-recovery-evidence` (artifact ID `16933106146`).  
 **Scope:** Live Kafka preflight, per-broker storage correction, ELR-aware network-fault runner, and three-repetition workflow. No Product or verdict changes.
 
 ## 1. Decision summary
@@ -16,7 +16,7 @@ The published Kafka 4.4.0 contract supports the required observation path:
 
 This proves Kafka 4.4.0 has the required feature and API surface. The live `rg05-preflight.yml` CI run confirmed finalized level 1, exposed the partition ELR fields, and independently verified 100/100 baseline writes. Baseline `Elr` and `LastKnownElr` values were empty before any failure, which is expected. The first recovery run failed because the runner isolated the intended candidate while the ISR still had two members. With `min.insync.replicas=2`, this does not add the removed replica to ELR.
 
-**RG-05 is FEASIBLE for a controlled network-isolation experiment.** The runner and three-repetition workflow are now implemented. The milestone remains unaccepted until all three runs demonstrate a candidate in `Elr`, elect that candidate after both ISR members are isolated, restore all replicas, and pass independent ledger verification. The original broker-storage stop/start concern is avoided by this scenario's network-only fault model; the broker processes and their mounted log volumes remain running. The per-broker named-volume change is retained for RG-02 restart testing.
+**RG-05 is ACCEPTED for the defined controlled network-isolation experiment.** CI run 49649246386 completed all three repetitions. The workflow verified candidate eligibility, candidate election after ISR became empty, restoration of all replicas, and independent ledger verification. The original broker-storage stop/start concern is avoided by this scenario's network-only fault model; the broker processes and their mounted log volumes remain running. The per-broker named-volume change is retained for RG-02 restart testing.
 
 ## 2. Repository preflight findings
 
@@ -124,7 +124,7 @@ The first recovery attempt ran in [CI run 48965581657](https://github.com/KrishC
 
 ### Candidate A — stage ISR reduction, then isolate an ELR candidate
 
-**Status: IMPLEMENTED; three-run runtime acceptance pending.**
+**Status: ACCEPTED; three isolated runtime repetitions passed in CI run 49649246386.**
 
 Preconditions:
 - Use the dedicated-controller/six-broker profile.
@@ -183,11 +183,11 @@ Before fault injection, record the candidate broker's container ID, mount inform
 | Can partition ELR and last-known ELR be observed? | Yes. Both fields were present in the live baseline topic description; both values were empty before faults. |
 | Does the current Lab have a suitable topology? | Yes for network-only broker isolation: six broker-only nodes and three dedicated controllers. |
 | Do broker logs survive container stop/start in the P9 branch? | Configured as distinct tmpfs-backed named volumes with Kafka UID/GID ownership; RG-02 restart/readback CI remains a separate validation. RG-05 runner does not restart broker containers. |
-| Has an ELR-eligible sequence been reproduced? | Pending the new three-run workflow; no pass claimed yet. |
+| Has an ELR-eligible sequence been reproduced? | Yes. Three isolated repetitions passed in CI run 49649246386. |
 | Is deterministic recovery established? | No. |
-| Decision | **FEASIBLE** for the implemented network-isolation experiment; acceptance pending three clean runs. |
+| Decision | **ACCEPTED** for the defined network-isolation experiment; three repetitions and evidence checks passed. |
 
-The live feature and partition-state preflight is complete. The runner avoids broker process/container restarts and instead isolates broker network endpoints, preserving the running broker process and its mounted log volume. The workflow now attempts three isolated repetitions with unique topics and run IDs. Preserve feature output, partition-state snapshots, broker/controller topology, failure timeline, producer ledger, independent readback report, and checksums for every run. Failed and inconclusive runs must also be retained.
+The live feature and partition-state preflight is complete. The runner avoids broker process/container restarts and instead isolates broker network endpoints, preserving the running broker process and its mounted log volume. The workflow completed three isolated repetitions with unique topics and run IDs; all three passed. Preserve feature output, partition-state snapshots, broker/controller topology, failure timeline, producer ledger, independent readback report, and checksums for every run. Failed and inconclusive runs must also be retained.
 
 ## 7. Kafka 4.4.0 references
 
@@ -198,4 +198,4 @@ The live feature and partition-state preflight is complete. The runner avoids br
 
 ## 8. Scope boundary
 
-P9 changes the dedicated-controller profile's broker log storage and adds a network-isolation RG-05 runner plus a three-repetition workflow. It does not change Product code, Product evidence schemas, or verdict rules. RG-05 acceptance remains pending the three retained candidate-election and independent-verification results.
+P9 changes the dedicated-controller profile's broker log storage and adds a network-isolation RG-05 runner plus a three-repetition workflow. It does not change Product code, Product evidence schemas, or verdict rules. RG-05 is accepted for the defined network-isolation scenario. Three retained candidate-election and independent-verification results are recorded in CI run 49649246386.
