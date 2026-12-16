@@ -122,6 +122,37 @@ RG01_RECORD_COUNT=10000 RG01_INTERVAL_MS=5 RG01_FAULT_HOLD_SECONDS=10 \
 The runner reads the active KRaft controller ID through the Kafka Admin API. It selects a replica that is neither the partition leader nor the active controller. It waits for at least 100 durable confirmed writes before it stops the follower. It requires the original partition leader to remain active and the ISR to fall from three members to two. It restarts the follower while writes continue. It then requires ISR=3 and verifies every confirmed write.
 
 The default workload is 100,000 records. The CI profile uses 10,000 records. Change the workload rate only after a baseline measurement on the target host. A local Compose test is not proof of production-scale throughput.
+### RG-04 Product validation mode
+
+RG-04 normally restores the dedicated-controller topology and removes its containers and volumes after the run. Product integration can require the same Kafka cluster after the Lab has created and verified its evidence.
+
+Set `RG04_KEEP_TOPOLOGY=1` to preserve the topology after a successful RG-04 run. The runner still restores all controllers and checks broker health first. It preserves the topology only when the scenario exits with status 0 and those health checks pass. A failed scenario does not use this option to keep the topology.
+
+Use a fixed Compose project name so Product validation and cleanup can address the same cluster:
+
+```bash
+RG04_COMPOSE_PROJECT=recoveryguard-p13-rg04 \
+RG04_KEEP_TOPOLOGY=1 \
+  bash scripts/rg-04-controller-quorum-loss.sh <run-id> <topic-name> runs
+```
+
+After a successful run, check for:
+
+```text
+runs/<run-id>/topology-preserved-for-product-validation.txt
+```
+
+The marker records the Compose project, Kafka version, cluster ID, and host bootstrap endpoints. Product can connect through `localhost:29101` to `localhost:29106`. It must validate the Lab evidence against this same cluster. Do not start a second Kafka topology for that validation.
+
+After Product validation and evidence collection, remove the preserved topology:
+
+```bash
+docker compose --project-name recoveryguard-p13-rg04 \
+  -f docker-compose.rg02.yml down --volumes --remove-orphans
+```
+
+Do not leave a preserved topology running after the integration job.
+
 ## 8. Run RG-06 acknowledgement uncertainty
 
 Build the ground-truth JAR, start the Lab cluster, and run the isolated fault scenario:
