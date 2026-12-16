@@ -256,7 +256,7 @@ java -jar ground-truth/target/ground-truth-0.1.0-SNAPSHOT.jar verify \
 
 **Topology:** 3 controller-only nodes + 6 broker-only nodes (`docker-compose.rg02.yml`).
 
-**Status:** OPEN — implementation and three-run workflow exist, but no accepted three-run result is recorded.
+**Status:** ACCEPTED — three isolated repetitions passed. The workflow verified all three evidence bundles and retained run manifests, ledgers, reports, and logs. [CI run 49649246526](https://github.com/KrishCodesw/recoveryguard-lab/actions/runs/49649246526); artifact `rg04-evidence-49649246526-1` (ID `16933112068`).
 
 ### RG-05 — ELR-aware recovery
 
@@ -264,7 +264,7 @@ java -jar ground-truth/target/ground-truth-0.1.0-SNAPSHOT.jar verify \
 
 **Topology:** 3 controller-only nodes + 6 broker-only nodes (`docker-compose.rg02.yml`); network isolation only.
 
-**Status:** OPEN — Kafka 4.4.0 ELR preflight passed (finalized ELR level 1, 100/100 baseline writes verified). The runner now checks controller quorum, broker process liveness, and candidate election. Three-run acceptance is pending.
+**Status:** ACCEPTED — three isolated repetitions passed. The workflow verified ELR candidate eligibility, election after ISR reached zero, replica recovery to ISR=3, and independent ledger verification. [CI run 49649246386](https://github.com/KrishCodesw/recoveryguard-lab/actions/runs/49649246386); artifact `rg05-elr-recovery-evidence` (ID `16933106146`).
 
 ### RG-06 — Producer acknowledgement uncertainty
 
