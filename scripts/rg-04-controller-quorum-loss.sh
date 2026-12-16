@@ -15,6 +15,7 @@ PAYLOAD_BYTES="${RG04_PAYLOAD_BYTES:-512}"
 INTERVAL_MS="${RG04_INTERVAL_MS:-10}"
 HOLD_SECONDS="${RG04_QUORUM_OUTAGE_SECONDS:-12}"
 TIMEOUT_SECONDS="${RG04_TIMEOUT_SECONDS:-180}"
+KEEP_TOPOLOGY="${RG04_KEEP_TOPOLOGY:-0}"
 CONTROLLERS=(rg02-controller-1 rg02-controller-2 rg02-controller-3)
 FAILED_CONTROLLERS=(rg02-controller-2 rg02-controller-3)
 BROKERS=(rg02-broker-101 rg02-broker-102 rg02-broker-103 rg02-broker-104 rg02-broker-105 rg02-broker-106)
@@ -41,6 +42,10 @@ case "$OUTPUT_DIR" in runs|runs/*) ;; *) echo "OUTPUT_DIR must be under runs/." 
 for value in "$COUNT" "$PAYLOAD_BYTES" "$INTERVAL_MS" "$HOLD_SECONDS" "$TIMEOUT_SECONDS"; do
   [[ "$value" =~ ^[1-9][0-9]*$ ]] || { echo "Numeric settings must be positive integers." >&2; exit 2; }
 done
+[[ "$KEEP_TOPOLOGY" == "0" || "$KEEP_TOPOLOGY" == "1" ]] || {
+  echo "RG04_KEEP_TOPOLOGY must be 0 or 1." >&2
+  exit 2
+}
 if ! command -v jq >/dev/null 2>&1 || ! command -v timeout >/dev/null 2>&1; then
   echo "jq and GNU timeout are required." >&2
   exit 2
@@ -261,7 +266,18 @@ cleanup() {
     # Restore controllers in stages so a second metadata leader transition
     # cannot race the restart of both offline voters.
     if restore_controllers_safely && healthy_brokers; then
-      dc down --volumes --remove-orphans >/dev/null 2>&1 || true
+      if [[ "$status" -eq 0 && "$KEEP_TOPOLOGY" == "1" ]]; then
+        cat > "$RUN_DIR/topology-preserved-for-product-validation.txt" <<EOF
+compose_project=$PROJECT
+compose_file=docker-compose.rg02.yml
+bootstrap_servers=$EXTERNAL
+kafka_version=4.4.0
+cluster_id=4L6g3nShT-eMCtK--X86sw
+EOF
+        echo "RG-04 topology preserved for Product validation: $PROJECT ($EXTERNAL)"
+      else
+        dc down --volumes --remove-orphans >/dev/null 2>&1 || true
+      fi
     else
       echo "SAFE-CLEANUP WARNING: quorum or broker health was not confirmed; topology left running." >&2
     fi
