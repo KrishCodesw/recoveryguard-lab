@@ -62,7 +62,7 @@ The default Compose environment runs three nodes. Each node has both broker and 
 | Controller quorum | 3 voters |
 | Default replication factor | 3 |
 | Minimum in-sync replicas | 2 |
-| Host listeners | PLAINTEXT, bound to loopback |
+| Host listeners | PLAINTEXT; published ports are not explicitly loopback-bound |
 | Broker log directory | Temporary filesystem |
 
 This profile supports the combined-node scenarios. It is not a production reference architecture.
