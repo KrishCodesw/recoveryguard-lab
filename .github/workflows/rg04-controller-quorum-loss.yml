@@ -98,6 +98,32 @@ jobs:
                 "$run_id" "$topic" "$RG04_OUTPUT"
           done
 
+      - name: Verify successful RG-04 topology preservation
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          run_id="ci-rg04-preserve-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          topic="recoveryguard-rg04-preserve-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          project="rg04-product-validation-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          cleanup() {
+            docker compose --project-name "$project" -f docker-compose.rg02.yml down --volumes --remove-orphans
+          }
+          trap cleanup EXIT
+          RG04_COMPOSE_PROJECT="$project" \
+          RG04_KEEP_TOPOLOGY=1 \
+          RG04_RECORD_COUNT=5000 \
+          RG04_PAYLOAD_BYTES=512 \
+          RG04_INTERVAL_MS=10 \
+          RG04_QUORUM_OUTAGE_SECONDS=12 \
+          RG04_TIMEOUT_SECONDS=180 \
+            bash scripts/rg-04-controller-quorum-loss.sh "$run_id" "$topic" "$RG04_OUTPUT"
+          marker="$RG04_OUTPUT/$run_id/topology-preserved-for-product-validation.txt"
+          test -s "$marker"
+          grep -Fxq "compose_project=$project" "$marker"
+          grep -Fxq "bootstrap_servers=localhost:29101,localhost:29102,localhost:29103,localhost:29104,localhost:29105,localhost:29106" "$marker"
+          running_services="$(docker compose --project-name "$project" -f docker-compose.rg02.yml ps --services --filter status=running | wc -l)"
+          test "$running_services" -eq 9
+
       - name: Verify all three RG-04 evidence bundles
         shell: bash
         run: |
