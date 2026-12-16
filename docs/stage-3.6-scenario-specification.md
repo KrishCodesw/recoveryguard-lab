@@ -355,15 +355,16 @@ Can the Lab prove a controller-majority outage while all broker-only nodes remai
 1. Record the topology, controller quorum state, broker health, topic metadata, and run manifest.
 2. Start a paced producer with `acks=all` and idempotence enabled.
 3. Record the fault start from the Lab runner host clock and the independent failure ledger.
-4. Stop two controller-only services. Do not stop or restart any broker.
+4. Gracefully stop two controller-only services. Do not stop or restart any broker.
 5. Confirm both target controllers are stopped and all six broker-only nodes remain healthy.
-6. Attempt a metadata mutation through the remaining controller. It must fail while the majority is unavailable. Retain the command output.
+6. Attempt a metadata mutation while one controller remains. It must fail while the majority is unavailable. Retain the command output.
 7. Keep the producer workload running across the fault. Record all producer ledger events added during the quorum-outage window. The process may finish during the outage; this is not a failure if all requested intents and outcomes are retained.
 8. Keep `ACK_CONFIRMED` as confirmed. Keep `OUTCOME_UNKNOWN` and unresolved intents unknown. Do not infer a failed write from a timeout.
-9. Record the fault end after the three-voter quorum is restored.
-10. Verify all six broker nodes, controller quorum, topic metadata, and ISR recovery.
-11. Complete the producer workload and compare every confirmed write with independent Kafka readback.
-12. Retain the manifest, append-only event ledger, producer log, fault-clock events, controller status, metadata-probe output, topology snapshots, verifier report, and SHA-256 evidence manifest.
+9. Start controller 2 first. Wait for its listener, then require a metadata mutation to succeed with controllers 1 and 2. Retain the probe output.
+10. Start controller 3 only after the two-controller quorum commits the probe. Wait for all three listeners and zero follower lag.
+11. Record the fault end after the three-voter quorum is restored. Verify all six brokers, topic metadata, and ISR recovery.
+12. Complete the producer workload and compare every confirmed write with independent Kafka readback.
+13. Retain the manifest, append-only event ledger, producer log, fault-clock events, controller status, both metadata probes, topology snapshots, verifier report, and SHA-256 evidence manifest.
 
 ### Expected safe result
 
@@ -371,7 +372,8 @@ Can the Lab prove a controller-majority outage while all broker-only nodes remai
 - Two of three controller voters are stopped during the fault.
 - All six broker-only nodes remain running and pass broker API health checks during the fault.
 - The metadata mutation probe fails while the controller majority is unavailable.
-- The three-voter quorum returns after the two controller nodes restart, and all three voters report zero follower lag.
+- Controller 2 rejoins first. A metadata mutation succeeds with controllers 1 and 2, proving that a two-voter majority has returned.
+- Controller 3 rejoins only after that metadata write succeeds. The final three-voter quorum reports zero follower lag.
 - The test topic returns to six partitions with RF=3 and ISR=3.
 - Every `ACK_CONFIRMED` record is present once with its expected payload hash and location.
 - Unknown producer outcomes remain unknown. They are not counted as acknowledged-write loss. If unknown outcomes remain, the verifier reports INCONCLUSIVE; this is not converted into PASS or integrity failure. The run still requires zero missing confirmed writes and zero contradictory outcomes.
@@ -383,7 +385,7 @@ Can the Lab prove a controller-majority outage while all broker-only nodes remai
 - Fail preflight if a target is not controller-only, if any broker is not broker-only, or if the initial quorum is not healthy.
 - Fail the run if any broker container stops or an internal broker listener becomes unreachable during the controller outage.
 - Fail the run if the metadata mutation succeeds during the outage.
-- On interruption, stop the producer, restart all controller services, and wait for a healthy quorum and broker API responses before removing the Compose project and its temporary volumes.
+- On interruption, stop the producer. Restore controller 2 first and require a successful metadata write with controller 1. Then restore controller 3. Wait for a healthy three-voter quorum and broker API responses before removing the Compose project and its temporary volumes.
 - If quorum or broker health cannot be confirmed, leave the topology running and report **BLOCKED**. Do not force volume cleanup.
 - Preserve failed and inconclusive run evidence. Do not report a partial set of repetitions as acceptance.
 
@@ -404,8 +406,8 @@ The live Kafka 4.4.0 preflight passed. It confirmed finalized ELR feature level 
 The runner now uses the required sequence:
 1. Isolate a precondition follower. Require ISR=2, with the intended candidate still in ISR and ELR empty.
 2. Isolate the intended candidate. Require ISR=1 and require the candidate in the actual `Elr` field.
-3. Isolate the final ISR member. Require ISR=0 while all three dedicated controllers remain healthy.
-4. Reconnect only the candidate. Require Kafka to elect it as leader from ELR.
+3. Isolate the final ISR member. Require ISR=0 and leader=-1 while all three dedicated controllers remain healthy.
+4. Confirm all six broker processes and their local INTERNAL listeners remain running. Reconnect only the candidate. Require Kafka to elect it as leader from ELR.
 5. Restore the other brokers. Require ISR=3 and pass independent ledger verification.
 
 The workflow runs three unique topics and run IDs. It retains manifests, state timelines, failure markers, verifier reports, evidence bundles, and checksums. The corrected sequence has not yet passed CI. Do not mark RG-05 accepted until all three repetitions pass.
@@ -436,7 +438,9 @@ Can RecoveryGuard identify which replica was eligible for election and validate 
 
 - The test records actual ELR state. It does not infer ELR membership from replica assignment or ISR membership.
 - The candidate appears in ELR before the election.
-- The elected leader is the recorded, unfenced ELR candidate while ISR is empty.
+- The partition has no leader while ISR is empty.
+- The elected leader is the recorded ELR candidate after its network endpoint is restored.
+- Broker processes and local INTERNAL listeners remain running during network isolation.
 - All replicas return to ISR after network recovery.
 - Confirmed writes remain present.
 - If no safe leader can be elected, record the run as unavailable or incomplete. Do not call it a successful recovery.

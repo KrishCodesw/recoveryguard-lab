@@ -252,17 +252,19 @@ java -jar ground-truth/target/ground-truth-0.1.0-SNAPSHOT.jar verify \
 
 ### RG-04 — KRaft controller quorum loss
 
-**Objective:** Isolate or stop controllers while brokers remain healthy; observe quorum loss and recovery.
+**Objective:** Gracefully stop two controller-only nodes while all six brokers remain healthy. Prove metadata writes fail without a majority. Restore controller 2 first. Prove a metadata write succeeds with controllers 1 and 2. Then restore controller 3.
 
-**Topology:** 3 controller-only nodes + at least 3 broker-only nodes (`docker-compose.rg02.yml`).
+**Topology:** 3 controller-only nodes + 6 broker-only nodes (`docker-compose.rg02.yml`).
 
 **Status:** OPEN — implementation and three-run workflow exist, but no accepted three-run result is recorded.
 
 ### RG-05 — ELR-aware recovery
 
-**Objective:** Exercise Eligible Leader Replica (ELR) state and independently verified records during recovery.
+**Objective:** Isolate one follower, then the intended ELR candidate, then the final ISR member. Prove ISR=0 and leader=-1. Restore only the observed ELR candidate and prove that Kafka elects it. Restore all replicas and verify every confirmed write.
 
-**Status:** OPEN — Kafka 4.4.0 ELR preflight passed (finalized ELR level 1, 100/100 baseline writes verified). Corrected three-run ELR recovery sequence is pending CI acceptance.
+**Topology:** 3 controller-only nodes + 6 broker-only nodes (`docker-compose.rg02.yml`); network isolation only.
+
+**Status:** OPEN — Kafka 4.4.0 ELR preflight passed (finalized ELR level 1, 100/100 baseline writes verified). The runner now checks controller quorum, broker process liveness, and candidate election. Three-run acceptance is pending.
 
 ### RG-06 — Producer acknowledgement uncertainty
 

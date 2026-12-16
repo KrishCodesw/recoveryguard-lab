@@ -108,13 +108,13 @@ No sample output is presented as a Lab result. The only observed outputs in this
 The runner selects two followers:
 1. It isolates the precondition follower. The ISR must fall from three to two. The intended candidate must remain in the ISR, and ELR must remain empty.
 2. It isolates the intended candidate. The ISR must fall from two to one. The runner requires the candidate broker ID to appear in the actual `Elr` field.
-3. It isolates the final ISR member. The ISR must become empty while all three dedicated controllers remain healthy.
+3. It isolates the final ISR member. The ISR must become empty and the partition leader must become -1. All three controllers must remain healthy. All six broker containers and their local INTERNAL listeners must remain active.
 4. It reconnects the candidate. The candidate must become the partition leader while the other brokers remain isolated.
 5. It reconnects the other brokers and waits for all three replicas to return to the ISR.
 
 This order follows Kafka's ELR update rule. Kafka adds replicas removed from the current ISR to ELR when the proposed ISR falls below `min.insync.replicas`. The previous runner isolated the candidate first. That reduced ISR from three to two, which did not cross the minimum. The candidate therefore did not enter ELR.
 
-The runner records partition state before, during, and after each transition; controller quorum; failure start/end markers; network endpoint identity; the run manifest; independent verifier report; evidence bundle; and SHA-256 checksums. Cleanup reconnects every isolated broker after an error.
+The runner records partition state before, during, and after each transition; controller quorum; broker process and local INTERNAL listener checks; failure start/end markers; network endpoint identity; the run manifest; independent verifier report; evidence bundle; and SHA-256 checksums. It requires ISR=0 and leader=-1 before candidate restoration. Cleanup reconnects every isolated broker and fails the run if an endpoint cannot be restored.
 
 [`.github/workflows/rg05-elr-recovery.yml`](../.github/workflows/rg05-elr-recovery.yml) runs three unique topics and run IDs on one isolated topology. A repetition fails closed if the precondition state is invalid, the candidate does not appear in `Elr`, the candidate does not become leader, all replicas do not recover, or the independent ledger verifier reports missing or mismatched records. Failed and incomplete run evidence is retained.
 
@@ -139,12 +139,12 @@ Sequence:
 1. Select two followers. Record one as the precondition follower and the other as the ELR candidate.
 2. Isolate the precondition follower at the network layer. Keep its container and broker log volume running. Wait for ISR=2. Confirm the candidate remains in ISR and ELR is empty.
 3. Isolate the intended ELR candidate. Wait for ISR=1. Confirm the candidate is absent from ISR and present in ELR.
-4. Isolate the final ISR member. Wait for ISR=0. Confirm the three-controller KRaft quorum remains healthy.
+4. Isolate the final ISR member. Wait for ISR=0 and leader=-1. Confirm all six broker containers and their local INTERNAL listeners remain active. Confirm the three-controller KRaft quorum remains healthy.
 5. Reconnect only the ELR candidate. Observe and record whether Kafka elects it as leader from ELR.
 6. Reconnect the remaining brokers. Wait for ISR=3.
 7. Verify the complete confirmed-write ledger independently. Record any unknown producer outcomes as unknown.
 
-A valid ELR result requires evidence that the candidate appeared in ELR before election and became leader while ISR was empty. A leader change without this evidence is not an ELR proof. The first failed attempt did not satisfy step 3 because it isolated the candidate before the ISR fell below min ISR.
+A valid ELR result requires evidence that the candidate appeared in ELR before election, ISR reached zero with leader=-1, and the candidate became leader after only its network endpoint was restored. A leader change without this evidence is not an ELR proof. The runner checks that all broker processes and local INTERNAL listeners remain active during network isolation. The first failed attempt did not satisfy step 3 because it isolated the candidate before the ISR fell below min ISR.
  
 ### Candidate B — continue writes while one follower is unavailable
 
