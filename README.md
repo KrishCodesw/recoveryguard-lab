@@ -69,7 +69,7 @@ The Compose file starts three Apache Kafka 4.4.0 nodes. Each node has both broke
 | Broker log storage | Temporary filesystem |
 | Fault proxy | Toxiproxy 2.12.0; isolated client path |
 
-This topology is for local development and controlled experiments. It is **not** a production deployment template. Plaintext listeners must not be exposed to untrusted networks or used with production data.
+This topology is for local development and controlled experiments. It is **not** a production deployment template. Plaintext listeners must not be exposed to untrusted networks or used with production data. The default profile publishes Kafka host ports 29092, 39092, and 49092, plus Toxiproxy fault ports 8666, 8667, and 8668, without an explicit loopback host binding. Do not run this profile on a host or network that untrusted users can reach. The Toxiproxy control API port 8474 is loopback-bound. The dedicated-controller profile uses loopback-bound Kafka host ports.
 
 ### Host endpoints
 
