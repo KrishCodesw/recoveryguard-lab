@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-compose=(docker compose)
+compose=(env MSYS_NO_PATHCONV=1 docker compose)
 topic="recoveryguard-lab-smoke-${GITHUB_RUN_ID:-local}-${GITHUB_RUN_ATTEMPT:-1}-$$"
 expected="recoveryguard-lab-smoke-message"
 
