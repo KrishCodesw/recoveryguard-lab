@@ -95,7 +95,7 @@ partition_state() {
   local service
   while IFS= read -r service; do
     [[ -n "$service" ]] || continue
-    if timeout --signal=TERM 10s docker compose exec -T "$service" \
+    if MSYS_NO_PATHCONV=1 timeout --signal=TERM 10s docker compose exec -T "$service" \
       /opt/kafka/bin/kafka-topics.sh --bootstrap-server "$service:19092" \
       --describe --topic "$TOPIC" 2>/dev/null; then
       return 0
