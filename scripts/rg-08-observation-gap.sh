@@ -56,7 +56,7 @@ topic_description(){
   local service
   while IFS= read -r service; do
     [[ -n "$service" ]] || continue
-    if timeout --signal=TERM 8s docker compose exec -T "$service" /opt/kafka/bin/kafka-topics.sh \
+    if MSYS_NO_PATHCONV=1 timeout --signal=TERM 8s docker compose exec -T "$service" /opt/kafka/bin/kafka-topics.sh \
       --bootstrap-server "$service:19092" --describe --topic "$TOPIC" 2>/dev/null; then return 0; fi
   done < <(docker compose ps --status running --services)
   return 1

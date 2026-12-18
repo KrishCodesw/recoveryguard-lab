@@ -104,7 +104,7 @@ describe_topic() {
     [[ -n "$service" ]] || continue
     remaining=$((deadline - SECONDS))
     (( remaining > 0 )) || return 1
-    if timeout --signal=TERM "${remaining}s" docker compose exec -T "$service" \
+    if MSYS_NO_PATHCONV=1 timeout --signal=TERM "${remaining}s" docker compose exec -T "$service" \
       /opt/kafka/bin/kafka-topics.sh \
       --bootstrap-server "$service:19092" --describe --topic "$TOPIC" 2>/dev/null; then
       return 0

@@ -62,7 +62,7 @@ REPORT_JAVA="$(java_path "$REPORT")"
 BUNDLE_JAVA="$(java_path "$BUNDLE")"
 mkdir -p "$OUTPUT_DIR/reports"
 
-dc() { docker compose --project-name "$PROJECT" -f docker-compose.rg02.yml "$@"; }
+dc() { MSYS_NO_PATHCONV=1 docker compose --project-name "$PROJECT" -f docker-compose.rg02.yml "$@"; }
 admin() {
   local service="$1"; shift
   dc exec -T "$service" "/opt/kafka/bin/$1" --bootstrap-server "$INTERNAL" "${@:2}"
@@ -389,7 +389,7 @@ dc ps -a > "$RUN_DIR/topology-during-outage.txt"
 # fail because the remaining controller cannot commit a new metadata record.
 QUORUM_PROBE_TOPIC="rg04-quorum-probe-$RUN_ID"
 probe_status=0
-timeout --signal=TERM 20s docker compose --project-name "$PROJECT" -f docker-compose.rg02.yml \
+MSYS_NO_PATHCONV=1 timeout --signal=TERM 20s docker compose --project-name "$PROJECT" -f docker-compose.rg02.yml \
   exec -T rg02-controller-1 /opt/kafka/bin/kafka-topics.sh \
   --bootstrap-server rg02-broker-101:19092 --create --topic "$QUORUM_PROBE_TOPIC" \
   --partitions 1 --replication-factor 3 > "$RUN_DIR/quorum-metadata-probe.log" 2>&1 || probe_status=$?

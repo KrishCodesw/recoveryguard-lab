@@ -58,7 +58,7 @@ java -jar "$JAR_PATH" create --output-dir "$OUTPUT_JAVA" --run-id "$RUN_ID" \
 mv "$OUTPUT_DIR/reports/$RUN_ID-create.json" "$RUN_DIR/run-create.json"
 jq -e --arg id "$RUN_ID" --arg topic "$TOPIC" '.runId==$id and .topic==$topic' "$MANIFEST" >/dev/null
 
-dc() { docker compose --project-name "$PROJECT" -f docker-compose.rg02.yml "$@"; }
+dc() { MSYS_NO_PATHCONV=1 docker compose --project-name "$PROJECT" -f docker-compose.rg02.yml "$@"; }
 admin() {
   local tool="$1"
   shift
