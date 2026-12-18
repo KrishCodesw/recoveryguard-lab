@@ -30,7 +30,7 @@ command -v jq >/dev/null && command -v docker >/dev/null
 mkdir -p "$OUTPUT_DIR/reports"
 [[ ! -e "$RUN_DIR" ]] || { echo "Run directory already exists: $RUN_DIR" >&2; exit 2; }
 
-dc() { docker compose --project-name "$PROJECT" -f docker-compose.rg02.yml "$@"; }
+dc() { MSYS_NO_PATHCONV=1 docker compose --project-name "$PROJECT" -f docker-compose.rg02.yml "$@"; }
 internal_bootstrap() {
   local broker endpoint result="" isolated
   for broker in "${BROKERS[@]}"; do
