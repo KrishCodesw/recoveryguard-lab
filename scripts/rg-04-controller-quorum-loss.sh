@@ -92,9 +92,15 @@ broker_listener_preflight() {
   done
 }
 wait_for_brokers() {
-  local deadline=$((SECONDS+TIMEOUT_SECONDS))
+  local deadline=$((SECONDS+TIMEOUT_SECONDS)) attempt=0
   until broker_preflight; do
-    (( SECONDS < deadline )) || return 1
+    attempt=$((attempt+1))
+    if (( SECONDS >= deadline )); then
+      echo "Broker Admin API readiness failed after ${TIMEOUT_SECONDS}s (${attempt} failed checks)." >&2
+      container_state_snapshot >&2 || true
+      return 1
+    fi
+    echo "Broker Admin API is not ready (check ${attempt}); retrying." >&2
     sleep 2
   done
 }
@@ -250,7 +256,7 @@ ground_truth() {
   java -jar "$JAR_PATH" "$1" --output-dir "$OUTPUT_JAVA" --run-id "$RUN_ID" "${@:2}"
 }
 healthy_brokers() {
-  broker_preflight
+  wait_for_brokers
 }
 
 cleanup() {
@@ -304,7 +310,7 @@ jq -e --arg id "$RUN_ID" --arg topic "$TOPIC" \
 
 echo "Preflight: controller-only targets, broker-only nodes, quorum and broker health."
 controller_roles_preflight
-broker_preflight
+wait_for_brokers
 dc exec -T rg02-controller-1 timeout --version >/dev/null
 quorum_status > "$RUN_DIR/controller-quorum-before.txt"
 grep -Eq 'LeaderId:[[:space:]]*[0-9]+' "$RUN_DIR/controller-quorum-before.txt"
